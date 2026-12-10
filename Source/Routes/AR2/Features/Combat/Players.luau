@@ -1,63 +1,67 @@
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
-local Base = require("@routes/Base")
+local Base = require("@core/Base")
+local Tracker = require("@core/Tracker")
+local Game = require("@routes/AR2/Game")
 local States = Base.Flags
 
-local Hooks = require("@shared/Hooks")
-local Helpers = require("@shared/Helpers")
-
-local Framework = require(game:GetService("ReplicatedFirst").Framework)
-local Bullets = Framework.require("Libraries", "Bullets")
-
 return function(self)
-	do --@ silent aim
-		local Fire
-		Fire = Hooks.new(Bullets.Fire, function(self, ...)
-			local Arguments = table.pack(...)
+	do --@ target line
+		local Line = Tracker.Drawing("Line", {
+			Visible = false,
+			Thickness = 1,
+			Color = States["Combat/Silent/Line/Visible"].Color.Value,
+			Transparency = 1 - States["Combat/Silent/Line/Visible"].Color.Alpha,
+		})
 
-			-- if math.random(100) <= States["Selection/Chance"] then
-			--     return Fire(self, ...)
-			-- end
-
-			if not States["Silent/Enabled"].Value then
-				return Fire(self, ...)
+		Tracker.Connection(RunService.RenderStepped:Connect(function()
+			local Toggle = States["Combat/Silent/Line/Visible"]
+			local Target, Part
+			if Toggle.Value and States["Combat/Silent/Enabled"].Value then
+				Target, Part = Game.GetTarget()
 			end
 
-			local Field = States["Silent/FOV/Enabled"].Value and States["Silent/FOV/Radius"].Value or nil
-			local Target =
-				Helpers.GetClosestPlayerToMouse(States["Selection/Distance"].Value, {}, Field)
-
-			if not Target then
-				return Fire(self, ...)
+			if not Part then
+				Line.Visible = false
+				return
 			end
 
-			local Goal = Target.Character:FindFirstChild("HumanoidRootPart").Position
-			local Direction = (Goal - Arguments[4]).Unit
-			Arguments[5] = Direction
+			local Camera = workspace.CurrentCamera
+			local Size = Camera.ViewportSize
+			local Origin = States["Combat/Silent/Line/Origin"].Value
+			local From = if Origin == "Mouse"
+				then UserInputService:GetMouseLocation()
+				elseif Origin == "Center" then Size / 2
+				else Vector2.new(Size.X / 2, Size.Y)
 
-			print(`shot at {Target} ({Direction})`)
+			local Point, OnScreen = Camera:WorldToViewportPoint(Part.Position)
 
-			return Fire(self, table.unpack(Arguments))
-		end).Reference
+			Line.From = From
+			Line.To = Vector2.new(Point.X, Point.Y)
+			Line.Color = Toggle.Color.Value
+			Line.Transparency = 1 - Toggle.Color.Alpha
+			Line.Visible = OnScreen
+		end))
 	end
 
 	do --@ fov circle
-		local Circle = Helpers.Drawing("Circle", {
-			Visible = States["Silent/FOV/Visible"].Value,
-			Radius = States["Silent/FOV/Radius"].Value,
+		local Circle = Tracker.Drawing("Circle", {
+			Visible = States["Combat/Silent/FOV/Visible"].Value and States["Combat/Silent/FOV/Enabled"].Value,
+			Radius = States["Combat/Silent/FOV/Radius"].Value,
 			Thickness = 1,
 			NumSides = 64,
-			Color = States["Silent/FOV/Visible"].Color.Value,
-			Transparency = 1 - States["Silent/FOV/Visible"].Color.Alpha,
+			Color = States["Combat/Silent/FOV/Visible"].Color.Value,
+			Transparency = 1 - States["Combat/Silent/FOV/Visible"].Color.Alpha,
 			Filled = false,
 		}) :: DrawingCircle
 
-		Helpers.Connection(RunService.RenderStepped:Connect(function()
+		Tracker.Connection(RunService.RenderStepped:Connect(function()
 			Circle.Position = UserInputService:GetMouseLocation()
-			Circle.Visible = States["Silent/FOV/Visible"].Value
-			Circle.Radius = States["Silent/FOV/Radius"].Value
-			Circle.Color = States["Silent/FOV/Visible"].Color.Value
-			Circle.Transparency = 1 - States["Silent/FOV/Visible"].Color.Alpha
+			-- the circle only means something while the FOV limit is on
+			Circle.Visible = States["Combat/Silent/FOV/Visible"].Value and States["Combat/Silent/FOV/Enabled"].Value
+			Circle.Radius = States["Combat/Silent/FOV/Radius"].Value
+			Circle.Color = States["Combat/Silent/FOV/Visible"].Color.Value
+			Circle.Transparency = 1 - States["Combat/Silent/FOV/Visible"].Color.Alpha
 		end))
 	end
 end

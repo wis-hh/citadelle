@@ -1,0 +1,7 @@
+Build
+Pipeline/.pcmp.json
+.luaurc
+rokit.toml
+.globals
+.vscode
+Source/Routes/*/Modules.luau

@@ -2,10 +2,26 @@
 --!nolint
 
 --[[
-    @authors wis-hh
-    @repository Citadelle
+              _,     _   _     ,_
+          .-'` /     \'-'/     \ `'-.
+         /    |      |   |      |    \
+        ;      \_  _/     \_  _/      ;
+       |         ``         ``         |
+       |                               |
+        ;    .-.   .-.   .-.   .-.    ;
+         \  (   '.'   \ /   '.'   )  /
+          '-.;         V         ;.-'
+              `                 `
 
-    This file was automatically generated with darklua, it is not intended for manual editing.
+    @author      wis-hh
+    @repository  https://github.com/wis-hh/citadelle
+    @build       __COMPOSER.Insert(__COMPOSER.cfg)
+    @version     __COMPOSER.Insert(__COMPOSER.vers)
+    @generated   __COMPOSER.Insert(__COMPOSER.genDate)
+
+
+     Bundled with darklua. This file is generated, do not
+     edit it by hand. Change the sources and rebuild.
 --]]
 
 _P = {

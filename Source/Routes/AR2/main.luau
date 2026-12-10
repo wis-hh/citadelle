@@ -1,5 +1,6 @@
-local Base = require("@routes/Base")
+local Base = require("@core/Base")
 local Modules = require("./Modules")
+local LoadHooks = require("./Hooks")
 local Window = Base.Window
 
 return function(self)
@@ -14,6 +15,11 @@ return function(self)
 	end
 
 	Base.AddSettings()
+
+	local HookThread = task.spawn(LoadHooks, self)
+	Base.OnCleanup(function()
+		task.cancel(HookThread)
+	end)
 
 	for _, Module in Modules.Features do
 		local Thread = task.spawn(Module.Load, self)

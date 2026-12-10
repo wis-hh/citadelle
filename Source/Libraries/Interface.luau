@@ -11,7 +11,7 @@
 	local Main = Rage:Section({ Name = "Main", Icon = "robot", Side = 1 })
 	Main:Toggle({ Name = "Enabled", Default = true, Keybind = Enum.KeyCode.C, Callback = print })
 
-	Elements: Toggle, Slider, RangeSlider, Dropdown, Colorpicker, Keybind, Button,
+	Elements: Toggle, Slider, RangeSlider, Number, Dropdown, Colorpicker, Keybind, Button,
 	          Textbox, Label, Divider, Listbox.
 	Toggle and Label also accept Keybind = and Color = for inline controls.
 	Every element returns an object with .Value and :Set(value, silent).
@@ -801,6 +801,57 @@ local function fire(callback, ...)
 	if callback then task.spawn(callback, ...) end
 end
 
+-- Change listeners (Element:OnChanged). Every value element keeps a list; changed() runs the
+-- Callback and each listener with the same arguments, so listeners sit alongside the Callback.
+local function currentArgs(object)
+	if object.Swatch then return object.Value, object.Alpha end
+	if object.Chip then return object.Key, object.Mode end
+	return object.Value
+end
+
+local function dropListener(conn)
+	if not conn.Connected then return end
+	conn.Connected = false
+	local list = conn.List
+	local at = list and table.find(list, conn)
+	if at then table.remove(list, at) end
+end
+
+local function newListener(list, fn, fireNow)
+	local conn = { Fn = fn, Connected = true, List = list, FireNow = fireNow == true, Disconnect = dropListener }
+	table.insert(list, conn)
+	return conn
+end
+
+local function addListeners(object)
+	object.Listeners = {}
+	function object:OnChanged(fn, fireNow)
+		local conn = newListener(object.Listeners, fn, fireNow)
+		if fireNow then fire(fn, currentArgs(object)) end
+		return conn
+	end
+end
+
+local function changed(object, ...)
+	fire(object.Callback, ...)
+	-- Cloned: a listener that disconnects itself shouldn't skip the next one.
+	for _, conn in table.clone(object.Listeners) do fire(conn.Fn, ...) end
+end
+
+-- Hands listeners queued by Window:OnFlag to an element that has just taken their flag.
+local function claimFlag(win, flag, object)
+	local queued = win.PendingFlags and win.PendingFlags[flag]
+	if not queued then return end
+	win.PendingFlags[flag] = nil
+	for _, conn in queued do
+		if conn.Connected then
+			conn.List = object.Listeners
+			table.insert(object.Listeners, conn)
+			if conn.FireNow then fire(conn.Fn, currentArgs(object)) end
+		end
+	end
+end
+
 local function clamp01(n) return math.clamp(n, 0, 1) end
 
 local function isClick(input)
@@ -1023,7 +1074,11 @@ local function newGroupFader(host, content, margin)
 		group.Visible = true
 	end
 
+	-- Held: the content stays in the group after a fade ends (see Hold). Fading: a fade is running.
+	local holding, fading = false, false
+
 	local function leave()
+		if holding or fading then return end
 		if content.Parent ~= host then move(host) end
 		content.Position, content.Size = restPosition, restSize
 		group.Visible = false
@@ -1032,8 +1087,10 @@ local function newGroupFader(host, content, margin)
 	function fader:Show(onDone, preset)
 		host.Visible = true
 		enter()
+		fading = true
 		animate(group, "GroupTransparency", 0, preset or "Smooth", {
 			Done = function()
+				fading = false
 				leave()
 				if onDone then onDone() end
 			end,
@@ -1042,14 +1099,34 @@ local function newGroupFader(host, content, margin)
 
 	function fader:Hide(onDone, preset)
 		enter()
+		fading = true
 		animate(group, "GroupTransparency", 1, preset or "Fast", {
 			Done = function()
+				fading = false
 				host.Visible = false
 				leave()
 				if onDone then onDone() end
 			end,
 		})
 	end
+
+	-- Keeps the content in the group while the window is dragged. Moving a parent makes Roblox
+	-- rebuild every corner, stroke, gradient and label beneath it each frame; a CanvasGroup whose
+	-- content doesn't change is drawn once and then moved as a single image.
+	function fader:Hold()
+		if holding then return end
+		holding = true
+		if not fading then snap(group, "GroupTransparency", 0) end
+		enter()
+	end
+
+	function fader:Release()
+		if not holding then return end
+		holding = false
+		leave()
+	end
+
+	function fader:IsHeld() return holding end
 
 	return fader
 end
@@ -1410,9 +1487,10 @@ end
 local function attachKeybind(section, item, options)
 	local win = section.Window
 	local object = {
-		Key = options.Key, Mode = options.Mode or "Toggle", Listening = false,
+		Owner = item, Key = options.Key, Mode = options.Mode or "Toggle", Listening = false,
 		OnPress = options.OnPress, OnRelease = options.OnRelease, Name = options.Name,
 	}
+	addListeners(object)
 	local chip, text = makeChip(item.Frame, keyName(object.Key))
 	local button = new("TextButton", { Size = Dim2(1, 0, 1, 0), ZIndex = 2 }, chip)
 	local slot = addSlot(item, chip, 18, Metrics.ChipH, Metrics.Gap)
@@ -1430,9 +1508,11 @@ local function attachKeybind(section, item, options)
 		refresh(text)
 		if object.OnKeyChanged then object.OnKeyChanged() end
 	end
-	function object:Set(key)
+	function object:Set(key, silent)
 		object.Key = key
 		object.Refresh()
+		-- Keybind listeners hear about key and mode changes with (Key, Mode); the press is OnPress.
+		if not silent then changed(object, object.Key, object.Mode) end
 	end
 	button.MouseButton1Click:Connect(function()
 		object.Listening = true
@@ -1451,6 +1531,7 @@ local function attachColor(section, item, options)
 		Value = options.Default or Color3.new(1, 1, 1), Alpha = options.Alpha or 0, Animation = "None",
 		Callback = options.Callback, Flag = options.Flag,
 	}
+	addListeners(color)
 	local swatch = new("TextButton", {
 		Size = Offset(Metrics.Swatch - 2, Metrics.Swatch - 2), Radius = Metrics.Radius, BackgroundTransparency = 0,
 		BackgroundColor3 = color.Value, Border = "Outline",
@@ -1462,7 +1543,7 @@ local function attachColor(section, item, options)
 		if alpha ~= nil then color.Alpha = alpha end
 		swatch.BackgroundColor3 = value
 		if win.Picker.Target == color and not win.Picker.Dragging then win.Picker.Sync() end
-		if not silent then fire(color.Callback, value, color.Alpha) end
+		if not silent then changed(color, value, color.Alpha) end
 	end
 	swatch.MouseButton1Click:Connect(function() win:OpenPicker(swatch, color) end)
 	table.insert(win.Colors, color)
@@ -1484,6 +1565,7 @@ end
 local function register(section, object, options, item)
 	local win = section.Window
 	win.FlagOwners[item] = object
+	if not object.Listeners then addListeners(object) end
 	if options.NoSave then return nil end
 	-- Elements in a settings panel save under their owner's flag: "Tab/Section/Glow/Glow Size".
 	local prefix = section.FlagPrefix or (section.Tab.Name .. "/" .. section.Name)
@@ -1495,6 +1577,7 @@ local function register(section, object, options, item)
 	end
 	win.Flags[flag] = object
 	object.Flag = flag
+	claimFlag(win, flag, object)
 	return flag
 end
 
@@ -1686,7 +1769,7 @@ function Section:Toggle(options)
 		toggle.Value = value
 		render(true)
 		syncHotkey()
-		if not silent then fire(toggle.Callback, value) end
+		if not silent then changed(toggle, value) end
 	end
 
 	hoverable(hit, function()
@@ -1714,8 +1797,14 @@ function Section:Toggle(options)
 	syncHotkey()
 	addDescription(self, item, toggle, options.Description)
 	local flag = register(self, toggle, options, item)
-	if flag and toggle.Keybind then win.Flags[flag .. "/Key"] = toggle.Keybind end
-	if flag and toggle.Color then win.Flags[flag .. "/Color"] = toggle.Color end
+	if flag and toggle.Keybind then
+		win.Flags[flag .. "/Key"] = toggle.Keybind
+		claimFlag(win, flag .. "/Key", toggle.Keybind)
+	end
+	if flag and toggle.Color then
+		win.Flags[flag .. "/Color"] = toggle.Color
+		claimFlag(win, flag .. "/Color", toggle.Color)
+	end
 	-- Settings: a cog that opens a panel of extra elements. Settings = function(panel) ... end works too.
 	function toggle:Settings(settings) return elementPanel(section, toggle, item, name, settings) end
 	if type(options.Settings) == "function" then options.Settings(toggle:Settings()) end
@@ -1847,11 +1936,11 @@ function Section:Slider(options)
 	function slider:Set(value, silent, animated)
 		local step = 10 ^ -decimals
 		value = math.clamp(floor(value / step + 0.5) * step, minimum, maximum)
-		local changed = value ~= slider.Value
+		local moved = value ~= slider.Value
 		slider.Value = value
 		setText(chipText, formatNumber(value, decimals) .. suffix)
 		render(animated ~= false)
-		if changed and not silent then fire(slider.Callback, value) end
+		if moved and not silent then changed(slider, value) end
 	end
 
 	makeEditable(chip, chipText, function() return formatNumber(slider.Value, decimals) end, function(number) slider:Set(number) end, apply, fit)
@@ -1911,7 +2000,7 @@ function Section:RangeSlider(options)
 		setText(lowText, formatNumber(range.Value[1], decimals) .. suffix)
 		setText(highText, formatNumber(range.Value[2], decimals) .. suffix)
 		render(animated ~= false)
-		if not silent then fire(range.Callback, range.Value) end
+		if not silent then changed(range, range.Value) end
 	end
 
 	local function snapped(value)
@@ -1954,6 +2043,106 @@ function Section:RangeSlider(options)
 	range:Set(range.Value, true, false)
 	register(self, range, options, item)
 	return range
+end
+
+-- Number: a stepper, [-] value [+]. Holding a button repeats after a delay and speeds up the longer it's
+-- held. Click the value to type one; the wheel over the stepper steps too (see Window.WheelTargets).
+local HOLD_DELAY, HOLD_SLOW, HOLD_FAST, HOLD_RAMP = 0.4, 0.12, 0.03, 1.6
+
+-- Decimal places a step needs: 1 -> 0, 0.25 -> 2.
+local function decimalsOf(step)
+	local text = string.format("%.6f", step)
+	text = string.gsub(text, "0+$", "")
+	local dot = string.find(text, ".", 1, true)
+	return dot and #text - dot or 0
+end
+
+function Section:Number(options)
+	local win = self.Window
+	local item = self:_item(Metrics.Row, "Number", options.Name)
+	item.Label = label(item.Frame, { Text = options.Name, Truncate = Enum.TextTruncate.AtEnd })
+	local minimum, maximum = options.Min or -math.huge, options.Max or math.huge
+	local stepSize = options.Step or 1
+	local decimals, suffix = options.Decimals or decimalsOf(stepSize), options.Suffix or ""
+	local number = { Value = 0, Item = item, Callback = options.Callback }
+	function number.Display() return formatNumber(number.Value, decimals) .. suffix end
+
+	local button = Metrics.ChipH - 2
+	local group = new("Frame", { Size = Offset(60, button) }, item.Frame)
+	local slot = addSlot(item, group, 60, Metrics.ChipH, Metrics.Gap)
+	local minusChip, minusText = makeChip(group, "-")
+	local valueChip, valueText = makeChip(group, "")
+	local plusChip, plusText = makeChip(group, "+")
+
+	local function layout(valueOuter)
+		local valueX = button + 2 + Metrics.ChipGap
+		local plusX = valueX + valueOuter + Metrics.ChipGap
+		minusChip.Position = Offset(0, 0)
+		valueChip.Position = Offset(valueX, 0)
+		plusChip.Position = Offset(plusX, 0)
+		group.Size = Offset(plusX + button, button)
+		slot.Width = plusX + button + 2
+		layoutSlots(item)
+	end
+
+	local function stepButton(chip, text)
+		chip.Size = Offset(button, button)
+		local function center()
+			text.Position = Offset(floor((button - math.ceil(text.TextBounds.X)) / 2), text.Position.Y.Offset)
+		end
+		text:GetPropertyChangedSignal("TextBounds"):Connect(center)
+		center()
+		local hit = new("TextButton", { Size = Dim2(1, 0, 1, 0), ZIndex = 2 }, chip)
+		interactive(chip, "Element", nil, nil, hit)
+		return hit
+	end
+	local minusHit, plusHit = stepButton(minusChip, minusText), stepButton(plusChip, plusText)
+
+	local apply, fit = fitChip(valueChip, valueText, 32, layout)
+
+	function number:Set(value, silent)
+		value = tonumber(value)
+		if not value or value ~= value then return end
+		local scale = 10 ^ decimals
+		value = math.clamp(floor(value * scale + 0.5) / scale, minimum, maximum)
+		local moved = value ~= number.Value
+		number.Value = value
+		setText(valueText, number.Display())
+		if moved and not silent then changed(number, value) end
+	end
+
+	local function stepBy(direction)
+		number:Set(number.Value + direction * stepSize)
+	end
+
+	makeEditable(valueChip, valueText, function() return formatNumber(number.Value, decimals) end, function(typed) number:Set(typed) end, apply, fit)
+
+	-- One step on press, then repeats until the button is released.
+	local function press(direction)
+		stepBy(direction)
+		local held, nextAt = 0, HOLD_DELAY
+		beginDrag(nil, nil, function(_, dt)
+			held += dt
+			while held >= nextAt do
+				stepBy(direction)
+				nextAt += HOLD_SLOW + (HOLD_FAST - HOLD_SLOW) * clamp01((held - HOLD_DELAY) / HOLD_RAMP)
+			end
+		end)
+	end
+	minusHit.InputBegan:Connect(function(input) if isClick(input) then press(-1) end end)
+	plusHit.InputBegan:Connect(function(input) if isClick(input) then press(1) end end)
+
+	-- The window offers the wheel to these first, so it steps the number instead of scrolling the column.
+	win.WheelTargets = win.WheelTargets or {}
+	table.insert(win.WheelTargets, function(point, direction)
+		if not item.Visible or self.Collapsed == true or self.Tab ~= win.CurrentTab or not inside(group, point, 1) then return false end
+		stepBy(direction > 0 and 1 or -1)
+		return true
+	end)
+
+	number:Set(options.Default or 0, true)
+	register(self, number, options, item)
+	return number
 end
 
 -- A dropdown value in any shape people pass: "A", { "A", "B" } or { A = true, B = true }.
@@ -2081,7 +2270,7 @@ local function buildDropdown(win, parent, options)
 				if dropdown.Multi then
 					dropdown.Value[option] = not dropdown.Value[option] or nil
 					paint(true)
-					fire(dropdown.Callback, dropdown.Value)
+					changed(dropdown, dropdown.Value)
 				else
 					dropdown:Set(option)
 					dropdown:Toggle(false)
@@ -2152,7 +2341,7 @@ local function buildDropdown(win, parent, options)
 			dropdown.Value = optionList(newValue)[1]
 		end
 		paint(true)
-		if not silent then fire(dropdown.Callback, dropdown.Value) end
+		if not silent then changed(dropdown, dropdown.Value) end
 	end
 
 	function dropdown:SetOptions(newOptions)
@@ -2336,7 +2525,7 @@ function Section:Chips(options)
 				object.Value = option
 			end
 			paint(true)
-			fire(object.Callback, object.Value)
+			changed(object, object.Value)
 		end)
 		-- The pill's own search entry. Its Y is read when a result is chosen, so it's never stale.
 		pill.Entry = setmetatable({ Name = tostring(option), Kind = "Option", Group = name, Section = section, Frame = pill.Button, Option = option }, {
@@ -2371,7 +2560,7 @@ function Section:Chips(options)
 			object.Value = optionList(value)[1]
 		end
 		paint(true)
-		if not silent then fire(object.Callback, object.Value) end
+		if not silent then changed(object, object.Value) end
 	end
 
 	function object:SetOptions(newOptions)
@@ -2493,7 +2682,7 @@ function Section:Textbox(options)
 	function object:Set(text, silent)
 		box.Text = text
 		object.Value = text
-		if not silent then fire(object.Callback, text) end
+		if not silent then changed(object, text) end
 	end
 	local stroke = frame:FindFirstChildOfClass("UIStroke")
 	local focused = false
@@ -2517,6 +2706,7 @@ function Section:Listbox(options)
 		ScrollBarThickness = 0, CanvasSize = Offset(0, 0),
 	}, item.Frame)
 	local listbox = { Options = {}, Value = nil, Item = item, Callback = options.Callback }
+	addListeners(listbox)
 	local rows = {}
 	local emptyText = label(frame, { Fg = "InactiveText", Text = options.Empty or "Nothing here yet", TextSize = 13, X = 10, Y = 2, RowH = Metrics.ListRowH, Right = 8 })
 
@@ -2533,7 +2723,7 @@ function Section:Listbox(options)
 	function listbox:Set(value, silent)
 		listbox.Value = value
 		paint(true)
-		if not silent then fire(listbox.Callback, value) end
+		if not silent then changed(listbox, value) end
 	end
 
 	function listbox:SetOptions(optionsList)
@@ -2700,7 +2890,7 @@ function Section:Segmented(options)
 	function object:Set(value, silent)
 		object.Value = optionList(value)[1]
 		render(true)
-		if not silent then fire(object.Callback, object.Value) end
+		if not silent then changed(object, object.Value) end
 	end
 
 	function object.Display() return object.Value ~= nil and tostring(object.Value) or "None" end
@@ -2770,6 +2960,428 @@ function Section:PlayerDropdown(options)
 		return dropdown.Value and playerNamed(dropdown.Value) or nil
 	end
 	return dropdown
+end
+
+-- A scrolling list of the players in the server, with a search box and buttons that act on the
+-- selected player. Whitelist and Target (or any name in Actions) toggle a tag on that player, shown on
+-- their row; names in Momentary (Spectate) only fire the callback. Tags are kept by UserId, so they
+-- survive a player leaving and rejoining, and they save in configs as { [UserId] = { Tag = true } }.
+local PlayerTagStyles = {
+	Whitelist = { Text = "Whitelisted", Color = Color3.fromRGB(96, 200, 120) },
+	Target = { Text = "Target", Color = Color3.fromRGB(230, 88, 88) },
+}
+local PLAYER_ROW_H, PLAYER_AVATAR = 30, 20
+
+function Section:PlayerList(options)
+	local win, localPlayer = self.Window, Players.LocalPlayer
+	local actions = options.Actions or { "Whitelist", "Target", "Spectate" }
+	local momentary = {}
+	for _, name in options.Momentary or { "Spectate" } do momentary[name] = true end
+	local searchable = options.Search ~= false
+	local rowH, gap = PLAYER_ROW_H, 4
+	local listH = options.Height or 6 * rowH + 4
+	local searchH = searchable and Metrics.InputH + gap or 0
+	local actionsTop = searchH + listH + gap
+	-- The list's visible height: listH, less a line when the action buttons need two.
+	local listView = listH
+	local item = self:_item(searchH + listH + (#actions > 0 and gap + Metrics.ButtonH or 0), "PlayerList", options.Name, false)
+	local object = { Item = item, Selected = nil, Tags = {}, Value = {}, Callback = options.Callback }
+	local rows, ordered, buttons = {}, {}, {}
+	local query = ""
+	local textX = 8 + PLAYER_AVATAR + 8
+
+	local function tagStyle(tag)
+		local style = PlayerTagStyles[tag] or {}
+		local colors = options.TagColors
+		return style.Text or tag, colors and colors[tag] or style.Color
+	end
+
+	-- Search box
+	if searchable then
+		local bar = new("Frame", { Bg = "Element", Position = Offset(1, 1), Size = Dim2(1, -2, 0, Metrics.InputH - 2), Radius = Metrics.Radius, Border = "Outline" }, item.Frame)
+		addGradient(bar)
+		local field = animatedInput(bar, {
+			Position = Offset(7, 0), Size = Dim2(1, -14, 1, 0), RowH = Metrics.InputH - 2, TextSize = 13,
+			Placeholder = options.Placeholder or "Search players",
+		})
+		local stroke, focused = bar:FindFirstChildOfClass("UIStroke"), false
+		bind(stroke, "Color", function() return focused and Current.Accent or Current.Outline end)
+		field.Box.Focused:Connect(function() focused = true; refresh(stroke) end)
+		field.Box.FocusLost:Connect(function()
+			if stillFocused(field.Box) then return end
+			focused = false
+			refresh(stroke)
+		end)
+		object.SearchBox = field.Box
+		field.Box:GetPropertyChangedSignal("Text"):Connect(function()
+			query = string.lower(field.Box.Text)
+			object:_arrange()
+		end)
+	end
+
+	local frame = new("ScrollingFrame", {
+		Bg = "Inline", Position = Offset(1, searchH + 1), Size = Dim2(1, -2, 0, listH - 2), Radius = Metrics.Radius, Border = "Outline",
+		ScrollBarThickness = 0, CanvasSize = Offset(0, 0),
+	}, item.Frame)
+	local emptyText = label(frame, { Fg = "InactiveText", Text = "No players", TextSize = 13, X = 10, Y = 2, RowH = Metrics.ListRowH, Right = 8 })
+
+	local function tagsOf(player)
+		return object.Tags[player.UserId]
+	end
+
+	local function isOn(tag)
+		local player = object.Selected
+		local tags = player and tagsOf(player)
+		return tags ~= nil and tags[tag] == true
+	end
+
+	local function paintActions()
+		for _, entry in buttons do
+			refresh(entry.Text, "Fast")
+			refresh(entry.Stroke, "Fast")
+		end
+	end
+
+	-- Widths for one line of buttons: each gets its text's natural width plus padding, and the
+	-- spare room is shared evenly. Nil when the text can't fit even with tight padding.
+	local function lineWidths(line, room)
+		for _, pad in { 16, 8 } do
+			local need = gap * (#line - 1)
+			for _, entry in line do need += entry.Natural + pad end
+			if need <= room then
+				local spare = room - need
+				local each, extra = floor(spare / #line), spare % #line
+				local widths = {}
+				for index, entry in line do
+					widths[index] = entry.Natural + pad + each + ((index > #line - extra) and 1 or 0)
+				end
+				return widths
+			end
+		end
+		return nil
+	end
+
+	local function layoutActions()
+		local total, count = trackWidth(win, item), #buttons
+		if count == 0 then return end
+		for _, entry in buttons do entry.Natural = math.ceil(entry.Meter.TextBounds.X) end
+		-- Lines filled greedily, like chips. Extra lines take their height from the list, so the
+		-- element (and whatever sits under it) keeps its size.
+		local lines, line, used = {}, {}, 0
+		for _, entry in buttons do
+			local width = entry.Natural + 8
+			if #line > 0 and used + gap + width > total then
+				table.insert(lines, line)
+				line, used = {}, 0
+			end
+			used += (#line > 0 and gap or 0) + width
+			table.insert(line, entry)
+		end
+		table.insert(lines, line)
+		local extraH = (#lines - 1) * (Metrics.ButtonH + gap)
+		listView = listH - extraH
+		frame.Size = Dim2(1, -2, 0, listView - 2)
+		for lineIndex, line in lines do
+			local widths = lineWidths(line, total)
+			local y = actionsTop - extraH + (lineIndex - 1) * (Metrics.ButtonH + gap)
+			local left = 0
+			for index, entry in line do
+				-- Still too long on its own line: equal shares, and the label truncates.
+				local width = widths and widths[index] or (floor(index * (total + gap) / #line) - gap - floor((index - 1) * (total + gap) / #line))
+				entry.Button.Position = Offset(1 + left, y + 1)
+				entry.Button.Size = Offset(width - 2, Metrics.ButtonH - 2)
+				entry.SetWidth(width - 2)
+				left += width + gap
+			end
+		end
+	end
+
+	-- The first tag a player has (in Actions order) names the status shown on their row.
+	local function tagLine(player)
+		local tags = tagsOf(player)
+		if not tags then return nil end
+		local names = {}
+		for _, name in actions do
+			if tags[name] then table.insert(names, name) end
+		end
+		for name in tags do
+			if not table.find(names, name) then table.insert(names, name) end
+		end
+		if #names == 0 then return nil end
+		local text, color = tagStyle(names[1])
+		return #names > 1 and text .. " +" .. (#names - 1) or text, color or Current.Accent, names[1]
+	end
+
+	local function layoutRow(row)
+		local width = trackWidth(win, item) - 4
+		row.Button.Size = Offset(width, rowH)
+		local tagW = row.TagText and math.ceil(row.TagMeter.TextBounds.X) or 0
+		local reserve = tagW > 0 and tagW + 16 or 8
+		row.Tag.Position = Offset(width - 8 - tagW, row.TagY)
+		row.Tag.Size = Offset(tagW, rowH)
+		local nameW = math.min(math.ceil(row.NameMeter.TextBounds.X), math.max(width - textX - reserve, 0))
+		row.Name.Size = Offset(nameW, rowH)
+		local handleX = textX + nameW + 6
+		row.Handle.Position = Offset(handleX, row.HandleY)
+		row.Handle.Size = Offset(math.max(width - reserve - handleX, 0), rowH)
+	end
+
+	local function paintRow(row, animated)
+		local selected = object.Selected == row.Player
+		refresh(row.Button, animated and "Fast" or false)
+		place(row.Button, "BackgroundTransparency", (selected or row.Hover) and 0 or 1, animated, "Fast")
+		place(row.Bar, "BackgroundTransparency", selected and 0 or 1, animated, "Fast")
+	end
+
+	local function paintTag(row)
+		local text, color = tagLine(row.Player)
+		row.TagText, row.TagColor = text, color
+		setText(row.Tag, text or "")
+		setText(row.TagMeter, text or "")
+		refresh(row.Tag)
+		layoutRow(row)
+	end
+
+	local function matches(player)
+		if query == "" then return true end
+		return string.find(string.lower(player.DisplayName), query, 1, true) ~= nil or string.find(string.lower(player.Name), query, 1, true) ~= nil
+	end
+
+	function object:_arrange()
+		local y, count = 2, 0
+		for _, row in ordered do
+			local show = matches(row.Player)
+			row.Button.Visible = show
+			if show then
+				row.Button.Position = Offset(2, y)
+				y += rowH
+				count += 1
+			end
+			layoutRow(row)
+		end
+		frame.CanvasSize = Offset(0, y + 2)
+		emptyText.Visible = count == 0
+		setText(emptyText, #ordered > 0 and "No matches" or "No players")
+	end
+
+	local function buildRow(player)
+		local row = { Player = player, Hover = false }
+		row.Button = new("TextButton", {
+			Bg = function() return object.Selected == player and Current.HoveredElement:Lerp(Current.Accent, 0.18) or Current.HoveredElement end,
+			BackgroundTransparency = 1, Size = Offset(10, rowH), Radius = Metrics.SmallRadius,
+		}, frame)
+		NoFade[row.Button] = true
+		row.Bar = new("Frame", { Bg = "Accent", BackgroundTransparency = 1, Position = Offset(2, floor((rowH - 14) / 2)), Size = Offset(2, 14) }, row.Button)
+		row.Avatar = new("ImageLabel", {
+			Bg = "Element", Position = Offset(8, floor((rowH - PLAYER_AVATAR) / 2)), Size = Offset(PLAYER_AVATAR, PLAYER_AVATAR), Radius = FULL,
+			Image = ("rbxthumb://type=AvatarHeadShot&id=%d&w=48&h=48"):format(player.UserId),
+		}, row.Button)
+		row.Name = label(row.Button, { Text = player.DisplayName, X = textX, TextSize = 13, RowH = rowH, Truncate = Enum.TextTruncate.AtEnd })
+		row.Handle = label(row.Button, { Text = "@" .. player.Name, X = textX, TextSize = 12, RowH = rowH, Fg = "InactiveText", Truncate = Enum.TextTruncate.AtEnd })
+		row.Tag = label(row.Button, { Text = "", X = 0, TextSize = 12, RowH = rowH, W = 10, Fg = function() return row.TagColor or Current.InactiveText end })
+		-- Text is measured by labels that are never resized, because a live client can cap TextBounds
+		-- at a label's own width.
+		row.NameMeter = label(row.Button, { Text = player.DisplayName, TextSize = 13, W = 1000, RowH = rowH, TextTransparency = 1 })
+		row.TagMeter = label(row.Button, { Text = "", TextSize = 12, W = 1000, RowH = rowH, TextTransparency = 1 })
+		NoFade[row.NameMeter], NoFade[row.TagMeter] = true, true
+		row.HandleY, row.TagY = row.Handle.Position.Y.Offset, row.Tag.Position.Y.Offset
+		row.NameMeter:GetPropertyChangedSignal("TextBounds"):Connect(function() layoutRow(row) end)
+		row.TagMeter:GetPropertyChangedSignal("TextBounds"):Connect(function() layoutRow(row) end)
+		hoverable(row.Button, function() row.Hover = true; paintRow(row, true) end, function() row.Hover = false; paintRow(row, true) end)
+		row.Button.MouseButton1Click:Connect(function()
+			object:Select(object.Selected ~= player and player or nil)
+		end)
+		paintTag(row)
+		paintRow(row, false)
+		return row
+	end
+
+	-- Rows follow the server: one per player, sorted by display name. force rebuilds them all.
+	local function sync(leaving, force)
+		local present = {}
+		for _, player in Players:GetPlayers() do
+			if player ~= leaving and not (options.ExcludeLocal ~= false and player == localPlayer) then present[player] = true end
+		end
+		for player, row in rows do
+			if force or not present[player] then
+				row.Button:Destroy()
+				rows[player] = nil
+			end
+		end
+		for player in present do
+			if not rows[player] then rows[player] = buildRow(player) end
+		end
+		table.clear(ordered)
+		for _, row in rows do table.insert(ordered, row) end
+		table.sort(ordered, function(a, b)
+			local x, y = string.lower(a.Player.DisplayName), string.lower(b.Player.DisplayName)
+			if x ~= y then return x < y end
+			return a.Player.UserId < b.Player.UserId
+		end)
+		if object.Selected and not rows[object.Selected] then
+			object.Selected = nil
+			paintActions()
+		end
+		for _, row in ordered do paintRow(row, false) end
+		object:_arrange()
+	end
+
+	local function playerFor(id)
+		for _, player in Players:GetPlayers() do
+			if player.UserId == id then return player end
+		end
+		return nil
+	end
+
+	local function syncValue()
+		local value = {}
+		for id, tags in object.Tags do value[tostring(id)] = table.clone(tags) end
+		object.Value = value
+	end
+
+	-- Turns a tag on or off without a callback. Returns whether anything changed.
+	local function applyTag(id, tag, state)
+		local tags = object.Tags[id]
+		if state then
+			if tags and tags[tag] then return false end
+			if not tags then
+				tags = {}
+				object.Tags[id] = tags
+			end
+			tags[tag] = true
+		else
+			if not (tags and tags[tag]) then return false end
+			tags[tag] = nil
+			if next(tags) == nil then object.Tags[id] = nil end
+		end
+		syncValue()
+		for _, row in ordered do
+			if row.Player.UserId == id then paintTag(row) end
+		end
+		paintActions()
+		return true
+	end
+
+	-- player is a Player or a UserId. The callback fires only for players in the server.
+	function object:SetTag(player, tag, state, silent)
+		local id = type(player) == "number" and player or player.UserId
+		if state == nil then state = true end
+		state = state and true or false
+		if not applyTag(id, tag, state) then return false end
+		if not silent then
+			local who = type(player) == "table" and player or playerFor(id)
+			if who then changed(object, who, tag, state) end
+		end
+		return true
+	end
+
+	function object:GetTagged(tag)
+		local list = {}
+		for _, row in ordered do
+			local tags = tagsOf(row.Player)
+			if tags and tags[tag] then table.insert(list, row.Player) end
+		end
+		return list
+	end
+
+	function object:Select(player)
+		local row = player and rows[player]
+		object.Selected = row and player or nil
+		for _, other in ordered do paintRow(other, true) end
+		paintActions()
+		if row and row.Button.Visible then
+			local top, view = row.Button.Position.Y.Offset, listView - 2
+			local at = frame.CanvasPosition.Y
+			if top < at then
+				frame.CanvasPosition = Vec2(0, math.max(top - 2, 0))
+			elseif top + rowH > at + view then
+				frame.CanvasPosition = Vec2(0, top + rowH - view + 2)
+			end
+		end
+		fire(options.OnSelect, object.Selected)
+	end
+
+	function object:Refresh() sync(nil, true) end
+
+	-- Loads { [UserId] = { Tag = true } }, as saved in a config; tags missing from it are cleared.
+	function object:Set(value, silent)
+		local wanted = {}
+		if type(value) == "table" then
+			for key, tags in value do
+				local id = tonumber(key)
+				if id and type(tags) == "table" then
+					for tag, on in tags do
+						if on == true then
+							wanted[id] = wanted[id] or {}
+							wanted[id][tag] = true
+						end
+					end
+				end
+			end
+		end
+		local changes = {}
+		for id, tags in object.Tags do
+			for tag in tags do
+				if not (wanted[id] and wanted[id][tag]) then table.insert(changes, { id, tag, false }) end
+			end
+		end
+		for id, tags in wanted do
+			for tag in tags do
+				if not (object.Tags[id] and object.Tags[id][tag]) then table.insert(changes, { id, tag, true }) end
+			end
+		end
+		for _, change in changes do object:SetTag(change[1], change[2], change[3], silent) end
+	end
+
+	function object.Display()
+		local count = 0
+		for _, tags in object.Tags do
+			for _ in tags do count += 1 end
+		end
+		return count .. " tagged"
+	end
+
+	-- Buttons for the selected player
+	for index, name in actions do
+		local entry = { Name = name }
+		entry.Button = new("TextButton", { Radius = Metrics.Radius, Border = "Outline", BackgroundTransparency = 0 }, item.Frame)
+		interactive(entry.Button, "Element", "HoveredElement", "Inline")
+		addGradient(entry.Button)
+		entry.Stroke = entry.Button:FindFirstChildOfClass("UIStroke")
+		bind(entry.Stroke, "Color", function() return not momentary[name] and isOn(name) and Current.Accent or Current.Outline end)
+		entry.Text, entry.SetWidth = centeredLabel(entry.Button, 10, {
+			Text = name, TextSize = 12, RowH = Metrics.ButtonH - 2,
+			Fg = function()
+				if not object.Selected then return Current.InactiveText end
+				return not momentary[name] and isOn(name) and Current.Accent or Current.Text
+			end,
+		})
+		entry.Meter = label(entry.Button, { Text = name, TextSize = 12, W = 1000, RowH = Metrics.ButtonH - 2, TextTransparency = 1 })
+		NoFade[entry.Meter] = true
+		entry.Meter:GetPropertyChangedSignal("TextBounds"):Connect(function() layoutActions() end)
+		entry.Button.MouseButton1Click:Connect(function()
+			local player = object.Selected
+			if not player then return end
+			if momentary[name] then
+				changed(object, player, name, true)
+			else
+				object:SetTag(player, name, not isOn(name))
+			end
+		end)
+		buttons[index] = entry
+	end
+
+	table.insert(win.Connections, Players.PlayerAdded:Connect(function() sync() end))
+	table.insert(win.Connections, Players.PlayerRemoving:Connect(function(player) sync(player) end))
+	table.insert(win.ResizeJobs, function()
+		layoutActions()
+		for _, row in ordered do layoutRow(row) end
+	end)
+	layoutActions()
+	sync()
+	addDescription(self, item, object, options.Description)
+	register(self, object, options, item)
+	return object
 end
 
 -- Elements side by side: `local row = Section:Row()`, then `row:Slider{...}; row:Slider{...}`.
@@ -2874,12 +3486,12 @@ local function valueIsOn(value)
 	return value ~= nil and value ~= false
 end
 
-local function dependsCheck(win, options)
-	local source, wanted = options.DependsOn, options.DependsValue
+-- missing: the answer while the source element doesn't exist yet.
+local function conditionCheck(win, source, wanted, missing)
 	if type(source) == "function" then return source end
 	return function()
 		local object = type(source) == "string" and win.Flags[source] or source
-		if type(object) ~= "table" then return true end -- not created yet: shown until it exists
+		if type(object) ~= "table" then return missing end -- not created yet
 		local value = object.Value
 		if wanted == nil then return valueIsOn(value) end
 		for _, option in optionList(wanted) do
@@ -2891,6 +3503,10 @@ local function dependsCheck(win, options)
 		end
 		return false
 	end
+end
+
+local function dependsCheck(win, options)
+	return conditionCheck(win, options.DependsOn, options.DependsValue, true) -- shown until it exists
 end
 
 -- skipLayout: the caller lays the section out itself, after changing several items at once.
@@ -2927,18 +3543,74 @@ end
 
 -- Tooltip: a short hint shown after hovering an element for a moment.
 local function attachTooltip(win, item, text)
-	hoverable(item.Frame, function() win:_showTip(item, text) end, function() win:_hideTip(item) end)
+	hoverable(item.Frame, function() if not item.Locked then win:_showTip(item, text) end end, function() win:_hideTip(item) end)
+end
+
+-- Locked: a dimmed overlay over the row eats every click, drag and hover, and shows the reason as a
+-- tooltip. The lock is on while SetLocked / Locked says so or the LockedWhen condition is true.
+local LOCK_DIM = 0.55
+
+local function applyLock(win, item)
+	local on = (item.LockManual or item.LockCond) and true or false
+	local overlay = item.LockOverlay
+	if on == (item.Locked == true) and (overlay or not on) then return end
+	local first = not item.LockReady
+	item.Locked = on
+	if item.Object then item.Object.Locked = on end
+	if on then
+		win:CloseFloating(true)
+		win:_hideTip()
+		if not overlay then
+			overlay = new("TextButton", { Name = "Locked", Bg = "Background", Size = Dim2(1, 0, 1, 0), ZIndex = 40, Active = true, BackgroundTransparency = 1 }, item.Frame)
+			item.LockOverlay = overlay
+			hoverable(overlay, function()
+				if item.LockedReason and item.LockedReason ~= "" then win:_showTip(item, item.LockedReason) end
+			end, function() win:_hideTip(item) end)
+		end
+		overlay.Visible = true
+		place(overlay, "BackgroundTransparency", LOCK_DIM, not first)
+	elseif overlay then
+		win:_hideTip(item)
+		animate(overlay, "BackgroundTransparency", 1, "Fast", { Done = function() if not item.Locked then overlay.Visible = false end end })
+	end
+end
+
+local function attachLocked(section, item, object, options)
+	local win = section.Window
+	item.Object = object
+	item.LockedReason = options.LockedReason
+	item.LockManual = options.Locked == true
+	function object:SetLocked(locked, reason)
+		if reason ~= nil then item.LockedReason = reason end
+		item.LockManual = locked and true or false
+		applyLock(win, item)
+	end
+	if options.LockedWhen ~= nil then
+		local entry = { Item = item, Check = conditionCheck(win, options.LockedWhen, options.LockedValue, false) }
+		function entry:Evaluate()
+			local ok, locked = pcall(self.Check)
+			return ok and locked and true or false
+		end
+		win.Lockers = win.Lockers or {}
+		table.insert(win.Lockers, entry)
+		item.LockCond = entry:Evaluate()
+	end
+	object.Locked = false
+	applyLock(win, item)
+	item.LockReady = true
 end
 
 -- Every element accepts DependsOn and Tooltip, applied after it's built.
-for _, method in { "Toggle", "Label", "Keybind", "Colorpicker", "Slider", "RangeSlider", "Dropdown", "Chips", "Button", "Textbox", "Listbox", "Paragraph", "Segmented", "PlayerDropdown", "Divider" } do
+for _, method in { "Toggle", "Label", "Keybind", "Colorpicker", "Slider", "RangeSlider", "Number", "Dropdown", "Chips", "Button", "Textbox", "Listbox", "Paragraph", "Segmented", "PlayerDropdown", "PlayerList", "Divider" } do
 	local build = Section[method]
 	Section[method] = function(section, options, ...)
 		local object = build(section, options, ...)
 		local item = type(options) == "table" and type(object) == "table" and object.Item
 		if item then
 			if options.Tooltip then attachTooltip(section.Window, item, options.Tooltip) end
+			section.Window:_track(method, section, options, object)
 			if options.DependsOn ~= nil then attachDepends(section, item, options) end
+			attachLocked(section, item, object, options)
 		end
 		return object
 	end
@@ -3172,6 +3844,16 @@ function Window:Relayout()
 	if self.CurrentTab and self.Indicator then
 		place(self.Indicator, "Position", Offset(Metrics.Pad + 1, self.CurrentTab.Y + 1), false, "Soft")
 	end
+
+	-- Tabs added after the window was sized (plugins load last) mustn't run under the search box:
+	-- grow to the same minimum a resize enforces.
+	if self.Holder and self.Height and self.Height < self:_minHeight() then
+		if self.Moved[self.Holder] then
+			self:SetSize(self.Width, self:_minHeight())
+		else
+			self:_applySize(self.Width, self:_minHeight())
+		end
+	end
 end
 
 function Window:Category(name)
@@ -3311,34 +3993,46 @@ function Window:Notify(options)
 	makeIcon(frame, options.Icon or "check", 14, function() return RGB(112, 205, 132) end, "Background", { Position = Offset(8, 7) })
 	local text = label(frame, { Text = options.Text, TextSize = 12, X = 28, RowH = 28, W = 340, Truncate = Enum.TextTruncate.AtEnd })
 	local entry = { Frame = frame, Fader = newFader(frame) }
-	local function fit() frame.Size = Offset(math.min(math.ceil(text.TextBounds.X), 340) + 38, 28) end
+	table.insert(self.NotifyStack, 1, entry)
+	local function fit()
+		frame.Size = Offset(math.min(math.ceil(text.TextBounds.X), 340) + 38, 28)
+		-- Re-centred as the text is measured (a font can finish loading after it appears).
+		if entry.Placed and not entry.Gone then self:_stackNotifications() end
+	end
 	text:GetPropertyChangedSignal("TextBounds"):Connect(fit)
 	fit()
-	table.insert(self.NotifyStack, 1, entry)
-	local function stack()
-		local count = #self.NotifyStack
-		for index, item in self.NotifyStack do
-			local y = (count - index) * 36
-			if not item.Placed then
-				item.Placed = true
-				item.Frame.Position = Offset(-36, y)
-			end
-			animate(item.Frame, "Position", Offset(0, y), "Settle")
-		end
-	end
 	function entry.Dismiss()
 		if entry.Gone then return end
 		entry.Gone = true
 		table.remove(self.NotifyStack, table.find(self.NotifyStack, entry))
-		animate(frame, "Position", Offset(-36, frame.Position.Y.Offset), "Smooth")
+		local position = frame.Position
+		animate(frame, "Position", Offset(position.X.Offset, position.Y.Offset + 12), "Smooth")
 		entry.Fader:Hide(function() frame:Destroy() end)
-		stack()
+		self:_stackNotifications()
 	end
-	stack()
+	self:_stackNotifications()
 	entry.Fader:Show()
 	-- Rapid actions shouldn't bury the screen.
 	if #self.NotifyStack > 6 then self.NotifyStack[#self.NotifyStack].Dismiss() end
 	task.delay(options.Duration or 3, entry.Dismiss)
+end
+
+-- Notifications stack in the lower middle of the screen, just above the watermark's spot: the
+-- newest at the bottom, older ones pushed up. Each is centred on whole pixels.
+function Window:_stackNotifications()
+	local size = self.Screen.AbsoluteSize
+	if size.X <= 0 then return end
+	local bottom = size.Y - 44 - 8 - 28
+	for index, item in self.NotifyStack do
+		local frame = item.Frame
+		local x = floor((size.X - frame.Size.X.Offset) / 2)
+		local y = bottom - (index - 1) * 36
+		if not item.Placed then
+			item.Placed = true
+			frame.Position = Offset(x, y + 12)
+		end
+		animate(frame, "Position", Offset(x, y), "Settle")
+	end
 end
 
 -------------------------------------------------------------------------------
@@ -3851,16 +4545,42 @@ function Window:_buildResize()
 	handle("ResizeCorner", Dim2(1, 3, 1, 3), Offset(18, 18), Vec2(1, 1), 1, 1)
 end
 
-function Window:_makeDraggable(handle, target, allowed)
+-- Runs fn once nothing is animating target's prop any more.
+local function whenSettled(target, prop, fn)
+	local function job()
+		local map = Tracks[target]
+		if map and map[prop] then return end
+		Jobs[job] = nil
+		fn()
+	end
+	Jobs[job] = true
+end
+
+-- hooks.Start runs when the pointer first moves, hooks.Stop once the drag has ended and the target
+-- has come to rest (it follows the pointer on a spring, so it settles a moment after release).
+function Window:_makeDraggable(handle, target, allowed, hooks)
+	local drags = 0
 	handle.InputBegan:Connect(function(input)
 		if not isClick(input) then return end
 		local start, origin = mousePos(), target.Position
 		if allowed and not allowed(start) then return end
+		drags += 1
+		local id, started = drags, false
 		beginDrag(function(point)
 			local delta = point - start
 			if delta.Magnitude < 1 and not self.Moved[target] then return end
 			self.Moved[target] = true
+			if hooks and not started then
+				started = true
+				hooks.Start()
+			end
 			animate(target, "Position", self:_clamped(target, origin.X.Offset + delta.X, origin.Y.Offset + delta.Y), "Follow")
+		end, function()
+			if not (hooks and started) then return end
+			whenSettled(target, "Position", function()
+				-- A new drag that began before this one settled stops it instead.
+				if drags == id then hooks.Stop() end
+			end)
 		end)
 	end)
 end
@@ -3935,10 +4655,10 @@ function Window:_buildKeybindMenu()
 		place(pill, "Position", Offset(x + 1, pad + 1), animated, "Knob")
 	end
 	onToggle.MouseButton1Click:Connect(function()
-		if menu.Target then menu.Target.Mode = "Toggle"; menu.Paint(true) end
+		if menu.Target then menu.Target.Mode = "Toggle"; menu.Paint(true); changed(menu.Target, menu.Target.Key, menu.Target.Mode) end
 	end)
 	onHold.MouseButton1Click:Connect(function()
-		if menu.Target then menu.Target.Mode = "Hold"; menu.Paint(true) end
+		if menu.Target then menu.Target.Mode = "Hold"; menu.Paint(true); changed(menu.Target, menu.Target.Key, menu.Target.Mode) end
 	end)
 	reset.MouseButton1Click:Connect(function()
 		if menu.Target then menu.Target:Set(nil) end
@@ -4483,21 +5203,47 @@ end
 local ConfigMemory = {}
 local function configPath(name) return "Blossom/" .. name .. ".json" end
 
+-- An element's value in the form configs store it.
+local function encodeValue(object)
+	local value = object.Value
+	if object.Swatch then
+		value = { Color = object.Value:ToHex(), Alpha = object.Alpha }
+	elseif object.Chip then
+		value = { Key = object.Key and object.Key.Name or false, Mode = object.Mode }
+	elseif object.Multi then
+		local list = {}
+		for option, enabled in object.Value do
+			if enabled then table.insert(list, option) end
+		end
+		value = list
+	end
+	return value
+end
+
+-- One bad entry (an old format, a removed key name) shouldn't stop the rest from loading.
+local function decodeInto(object, value)
+	pcall(function()
+		if object.Swatch then
+			object:Set(Color3.fromHex(value.Color), value.Alpha)
+		elseif object.Chip then
+			object.Mode = value.Mode or object.Mode
+			local key = nil
+			if value.Key then
+				key = string.find(value.Key, "MouseButton", 1, true) and Enum.UserInputType[value.Key] or Enum.KeyCode[value.Key]
+			end
+			object:Set(key)
+		else
+			object:Set(value)
+		end
+	end)
+end
+
 function Window:_serialize()
 	local data = {}
+	-- Values for elements that aren't built right now (a plugin that's off) stay in the config.
+	for flag, value in self.UnclaimedValues do data[flag] = value end
 	for flag, object in self.Flags do
-		local value = object.Value
-		if object.Swatch then
-			value = { Color = object.Value:ToHex(), Alpha = object.Alpha }
-		elseif object.Chip then
-			value = { Key = object.Key and object.Key.Name or false, Mode = object.Mode }
-		elseif object.Multi then
-			local list = {}
-			for option, enabled in object.Value do
-				if enabled then table.insert(list, option) end
-			end
-			value = list
-		end
+		local value = encodeValue(object)
 		if value ~= nil then data[flag] = value end
 	end
 	return HttpService:JSONEncode(data)
@@ -4508,23 +5254,33 @@ function Window:_deserialize(json)
 	if not ok or type(data) ~= "table" then return false end
 	for flag, value in data do
 		local object = self.Flags[flag]
-		-- One bad entry (an old format, a removed key name) shouldn't stop the rest from loading.
-		if object then pcall(function()
-			if object.Swatch then
-				object:Set(Color3.fromHex(value.Color), value.Alpha)
-			elseif object.Chip then
-				object.Mode = value.Mode or object.Mode
-				local key = nil
-				if value.Key then
-					key = string.find(value.Key, "MouseButton", 1, true) and Enum.UserInputType[value.Key] or Enum.KeyCode[value.Key]
-				end
-				object:Set(key)
-			else
-				object:Set(value)
-			end
-		end) end
+		if object then
+			decodeInto(object, value)
+		else
+			-- Kept for an element that appears later, such as one in a plugin that's off for now.
+			self.UnclaimedValues[flag] = value
+		end
 	end
 	return true
+end
+
+-- The element registered under a flag, or nil.
+function Window:GetFlag(flag)
+	return self.Flags[flag]
+end
+
+-- Like element:OnChanged, by flag name. If nothing owns the flag yet the listener is queued and
+-- attached by register/claimFlag when it appears, so load order between files doesn't matter.
+function Window:OnFlag(flag, fn, fireNow)
+	local object = self.Flags[flag]
+	if object and object.OnChanged then return object:OnChanged(fn, fireNow) end
+	self.PendingFlags = self.PendingFlags or {}
+	local queue = self.PendingFlags[flag]
+	if not queue then
+		queue = {}
+		self.PendingFlags[flag] = queue
+	end
+	return newListener(queue, fn, fireNow)
 end
 
 function Window:ListConfigs()
@@ -4532,7 +5288,7 @@ function Window:ListConfigs()
 	if typeof(listfiles) == "function" and typeof(isfolder) == "function" and isfolder("Blossom") then
 		for _, path in listfiles("Blossom") do
 			local name = string.match(path, "([^/\\]+)%.json$")
-			if name then table.insert(names, name) end
+			if name and name ~= "favourites" and name ~= "plugins" then table.insert(names, name) end
 		end
 	else
 		for name in ConfigMemory do table.insert(names, name) end
@@ -4588,6 +5344,758 @@ local function writeAutoload(name)
 	elseif typeof(delfile) == "function" and typeof(isfile) == "function" and isfile(AUTOLOAD_PATH) then
 		delfile(AUTOLOAD_PATH)
 	end
+end
+
+-------------------------------------------------------------------------------
+-- Element menu: right-click any element for Reset, Favourite and Copy Flag. A favourite shows a
+-- mirror of the element in the Favourites tab, linked to it in both directions.
+-------------------------------------------------------------------------------
+
+local FavouritesStore = { Path = "Blossom/favourites.json", Memory = {} }
+
+function FavouritesStore.read()
+	if typeof(readfile) == "function" and typeof(isfile) == "function" then
+		if not isfile(FavouritesStore.Path) then return {} end
+		local ok, data = pcall(function() return HttpService:JSONDecode(readfile(FavouritesStore.Path)) end)
+		local list = {}
+		if ok and type(data) == "table" then
+			for _, flag in data do
+				if type(flag) == "string" then table.insert(list, flag) end
+			end
+		end
+		return list
+	end
+	return table.clone(FavouritesStore.Memory)
+end
+
+function FavouritesStore.write(list)
+	if typeof(writefile) ~= "function" then
+		FavouritesStore.Memory = table.clone(list)
+		return
+	end
+	if typeof(isfolder) == "function" and not isfolder("Blossom") then makefolder("Blossom") end
+	writefile(FavouritesStore.Path, HttpService:JSONEncode(list))
+end
+
+-- Values are flat lists and maps, so a shallow copy is a full one.
+local function copyValue(value)
+	if type(value) == "table" then return table.clone(value) end
+	return value
+end
+
+local function snapshotOf(object)
+	if object.Swatch then return { Value = object.Value, Alpha = object.Alpha } end
+	if object.Chip then return { Key = object.Key, Mode = object.Mode } end
+	return { Value = copyValue(object.Value) }
+end
+
+local function restoreFrom(object, snapshot, silent)
+	if object.Swatch then
+		object:Set(snapshot.Value, snapshot.Alpha, silent)
+	elseif object.Chip then
+		object.Mode = snapshot.Mode
+		object:Set(snapshot.Key)
+	else
+		object:Set(copyValue(snapshot.Value), silent)
+	end
+end
+
+local MenuKinds = {
+	Toggle = true, Keybind = true, Colorpicker = true, Slider = true, RangeSlider = true, Dropdown = true,
+	PlayerDropdown = true, Chips = true, Button = true, Textbox = true, Listbox = true, Segmented = true,
+	Number = true, PlayerList = true,
+}
+
+function Section:_removeItem(item)
+	local win = self.Window
+	local at = table.find(self.Items, item)
+	if at then table.remove(self.Items, at) end
+	at = table.find(win.Index, item)
+	if at then table.remove(win.Index, at) end
+	win.FlagOwners[item], win.MenuOwners[item] = nil, nil
+	item.Frame:Destroy()
+	self:Layout(false)
+end
+
+function Section:_destroy()
+	local win, column = self.Window, self.Column
+	local at = table.find(column.Sections, self)
+	if at then table.remove(column.Sections, at) end
+	at = table.find(win.Sections, self)
+	if at then table.remove(win.Sections, at) end
+	self.Root:Destroy()
+	column:Layout(true)
+end
+
+-- Called for every element as it is built (see the wrapper around the Section methods).
+function Window:_track(method, section, options, object)
+	if not MenuKinds[method] then return end
+	local item = object.Item
+	self.MenuOwners[item] = object
+	object.MenuSpec = { Method = method, Section = section, Options = options }
+	if type(object.Set) ~= "function" then return end
+	object.ResetTo = snapshotOf(object)
+	if object.Color then object.Color.ResetTo = snapshotOf(object.Color) end
+	if object.Keybind then object.Keybind.ResetTo = snapshotOf(object.Keybind) end
+	-- Back to the value it was made with, silently for nothing: the callback fires like any change.
+	function object:Reset()
+		restoreFrom(object, object.ResetTo)
+		if object.Color then restoreFrom(object.Color, object.Color.ResetTo) end
+		if object.Keybind then restoreFrom(object.Keybind, object.Keybind.ResetTo) end
+	end
+	local flag = object.Flag
+	if flag and self.FavouritesOn and not self.FavMirrors[flag] and table.find(self.Favourites, flag) then
+		table.insert(self.FavQueue, object)
+		-- Restored once the script that builds the menu has finished, so the tab comes last.
+		if #self.FavQueue == 1 then
+			task.defer(function()
+				local queue = self.FavQueue
+				self.FavQueue = {}
+				if self.Screen.Parent == nil then return end
+				table.sort(queue, function(a, b) return table.find(self.Favourites, a.Flag) < table.find(self.Favourites, b.Flag) end)
+				for _, queued in queue do
+					local ok, err = pcall(self._mirror, self, queued)
+					if not ok then warn("Blossom: could not restore favourite " .. tostring(queued.Flag) .. ": " .. tostring(err)) end
+				end
+			end)
+		end
+	end
+end
+
+-- Builds the Favourites copy of an element and links the two.
+function Window:_mirror(object)
+	local spec, flag = object.MenuSpec, object.Flag
+	if not (spec and flag and self.FavouritesOn) or self.FavMirrors[flag] then return end
+	local source = spec.Section
+	local title = source.Tab.Name .. " / " .. source.Name
+	local tab = self.FavTab
+	if not tab then
+		tab = self:Tab({ Name = "Favourites", Icon = "layout" })
+		self.FavTab = tab
+	end
+	local group = self.FavGroups[title]
+	if not group then
+		local side = #tab.Columns[1].Sections <= #tab.Columns[2].Sections and 1 or 2
+		group = { Section = tab:Section({ Name = title, Side = side, NoSave = true }), Count = 0, Title = title }
+		self.FavGroups[title] = group
+	end
+
+	local busy = false
+	local mirror
+	local function push()
+		if busy or not mirror then return end
+		busy = true
+		local ok, err = pcall(function() restoreFrom(mirror, snapshotOf(object), true) end)
+		busy = false
+		if not ok then warn("Blossom: favourite sync failed: " .. tostring(err)) end
+	end
+	local function pull()
+		if busy or not mirror then return end
+		busy = true
+		local ok, err = pcall(function() restoreFrom(object, snapshotOf(mirror)) end)
+		busy = false
+		if not ok then warn("Blossom: favourite sync failed: " .. tostring(err)) end
+	end
+
+	local settings = table.clone(spec.Options)
+	settings.NoSave, settings.Flag, settings.DependsOn, settings.DependsValue = true, nil, nil, nil
+	settings.Settings, settings.Color, settings.ColorCallback, settings.Keybind, settings.Callback = nil, nil, nil, nil, pull
+	if type(settings.Options) == "table" then settings.Options = table.clone(object.Options or settings.Options) end
+	if spec.Method == "Keybind" then settings.Callback = nil end
+	-- A player list is kept up to date by the original; the copy just follows its options.
+	local method = spec.Method == "PlayerDropdown" and "Dropdown" or spec.Method
+	local before = #self.ResizeJobs
+	mirror = group.Section[method](group.Section, settings)
+	local jobs = {}
+	for index = before + 1, #self.ResizeJobs do table.insert(jobs, self.ResizeJobs[index]) end
+	for index = #self.Index, 1, -1 do
+		if self.Index[index].Section == group.Section then table.remove(self.Index, index) end
+	end
+	group.Count += 1
+	mirror.MirrorOf = object
+	function mirror:Reset() object:Reset() end
+	if mirror.Chip then mirror.OnKeyChanged = pull end
+
+	local previous = { Set = rawget(object, "Set"), Callback = object.Callback, OnKeyChanged = object.OnKeyChanged, SetOptions = rawget(object, "SetOptions") }
+	object.Set = function(self, ...)
+		local result = previous.Set(self, ...)
+		push()
+		return result
+	end
+	object.Callback = function(...)
+		push()
+		if previous.Callback then previous.Callback(...) end
+	end
+	if object.Chip then
+		object.OnKeyChanged = function()
+			if previous.OnKeyChanged then previous.OnKeyChanged() end
+			push()
+		end
+	end
+	if previous.SetOptions and mirror.SetOptions then
+		object.SetOptions = function(self, list)
+			previous.SetOptions(self, list)
+			mirror:SetOptions(table.clone(list or {}))
+			push()
+		end
+	end
+	object.Mirror = mirror
+	self.FavMirrors[flag] = { Object = object, Mirror = mirror, Group = group, Previous = previous, Jobs = jobs }
+	push()
+end
+
+function Window:_unmirror(flag)
+	local record = self.FavMirrors[flag]
+	if not record then return end
+	self.FavMirrors[flag] = nil
+	local object, mirror, group, previous = record.Object, record.Mirror, record.Group, record.Previous
+	object.Set, object.Callback, object.OnKeyChanged, object.SetOptions = previous.Set, previous.Callback, previous.OnKeyChanged, previous.SetOptions
+	object.Mirror = nil
+	local item = mirror.Item
+	if self.OpenDropdown == mirror then mirror:Toggle(false) end
+	local popup = self.ActivePopup
+	if popup and popup.Anchor and popup.Anchor:IsDescendantOf(item.Frame) then self:ClosePopup() end
+	if self.Listening == mirror then self.Listening = nil end
+	for _, list in { self.Binds, self.Colors } do
+		local at = table.find(list, mirror)
+		if at then table.remove(list, at) end
+	end
+	for _, pill in mirror.Pills or {} do self.FlagOwners[pill.Entry] = nil end
+	if typeof(mirror.Panel) == "Instance" then mirror.Panel:Destroy() end
+	for _, job in record.Jobs do
+		local at = table.find(self.ResizeJobs, job)
+		if at then table.remove(self.ResizeJobs, at) end
+	end
+	group.Section:_removeItem(item)
+	group.Count -= 1
+	if group.Count <= 0 then
+		group.Section:_destroy()
+		self.FavGroups[group.Title] = nil
+	end
+end
+
+-- Window:Favourite(element, true/false) adds or removes it; with no state it flips. Returns the new state.
+function Window:Favourite(element, state)
+	if type(element) == "string" then element = self.Flags[element] end
+	if type(element) ~= "table" then return false end
+	element = element.MirrorOf or element
+	local flag = element.Flag
+	if not flag or not self.FavouritesOn or not element.MenuSpec or element.MenuSpec.Method == "PlayerList" then return false end
+	local at = table.find(self.Favourites, flag)
+	if state == nil then state = at == nil end
+	if state and not at then
+		table.insert(self.Favourites, flag)
+		self:_mirror(element)
+		FavouritesStore.write(self.Favourites)
+	elseif not state and at then
+		table.remove(self.Favourites, at)
+		self:_unmirror(flag)
+		FavouritesStore.write(self.Favourites)
+	end
+	return state == true
+end
+
+function Window:IsFavourite(element)
+	if type(element) == "string" then element = self.Flags[element] end
+	element = type(element) == "table" and (element.MirrorOf or element) or nil
+	return element ~= nil and element.Flag ~= nil and table.find(self.Favourites, element.Flag) ~= nil
+end
+
+function Window:_buildElementMenu()
+	local pad, gap, rowH = Metrics.Pad, Metrics.Gap, Metrics.InputH
+	local width = 150
+	local inner = width - pad * 2
+	local frame, body, controls = self:_popupFrame(width, pad * 2 + rowH)
+	local menu = { Frame = frame, Fader = newGroupFader(frame, body, 16), Target = nil, Rows = {}, Width = width }
+	local function addRow(id, icon, text, run)
+		local button = new("TextButton", { Size = Offset(inner - 2, rowH - 2), Radius = Metrics.Radius, Border = "Outline", BackgroundTransparency = 0, Visible = false }, body)
+		interactive(button, "Element")
+		addGradient(button)
+		table.insert(controls, button)
+		makeIcon(button, icon, 14, "Text", "Element", { Position = Offset(8, 5) })
+		local caption = label(button, { Text = text, X = 28, RowH = rowH - 2, Right = 6, Truncate = Enum.TextTruncate.AtEnd })
+		button.MouseButton1Click:Connect(function()
+			local target = menu.Target
+			self:ClosePopup()
+			if target then run(target) end
+		end)
+		menu.Rows[id] = { Button = button, Caption = caption }
+	end
+	addRow("Reset", "reset", "Reset", function(target) target:Reset() end)
+	addRow("Favourite", "check", "Favourite", function(target) self:Favourite(target) end)
+	addRow("Copy", "file", "Copy Flag", function(target)
+		local owner = target.MirrorOf or target
+		if owner.Flag and typeof(setclipboard) == "function" then setclipboard(owner.Flag) end
+	end)
+	self.ElementMenu = menu
+end
+
+function Window:OpenElementMenu(object, point)
+	local menu = self.ElementMenu
+	local owner = object.MirrorOf or object
+	local entries = {}
+	if object.Reset then table.insert(entries, "Reset") end
+	-- A player list keeps its own player tracking, so it isn't copied into Favourites.
+	if self.FavouritesOn and owner.Flag and owner.MenuSpec and owner.MenuSpec.Method ~= "PlayerList" then table.insert(entries, "Favourite") end
+	if owner.Flag and typeof(setclipboard) == "function" then table.insert(entries, "Copy") end
+	if #entries == 0 then return false end
+	local pad, gap, rowH = Metrics.Pad, Metrics.Gap, Metrics.InputH
+	menu.Target = object
+	for _, row in menu.Rows do row.Button.Visible = false end
+	for index, id in entries do
+		local row = menu.Rows[id]
+		row.Button.Position = Offset(pad + 1, pad + 1 + (index - 1) * (rowH + gap))
+		row.Button.Visible = true
+	end
+	setText(menu.Rows.Favourite.Caption, self:IsFavourite(owner) and "Unfavourite" or "Favourite")
+	menu.Frame.Size = Offset(menu.Width, pad * 2 + #entries * rowH + (#entries - 1) * gap)
+	return self:_openPopup(menu, object.Item.Frame, point + Vec2(2, 2))
+end
+
+-- The element row under a right-click, if there is one. Rows are skipped when something sits on top
+-- (a dialog, search, a popup, an open list) and the keybind chips keep their own menu.
+function Window:_elementMenuAt(point)
+	if not self.Visible or self.ActiveDialog or self.Search.Open or self.Listening or not self.CurrentTab then return false end
+	if self.ActivePopup and inside(self.ActivePopup.Frame, point, 6) then return false end
+	local dropdown = self.OpenDropdown
+	if dropdown and inside(dropdown.Panel, point) then return false end
+	local panel = self.ShownPanel
+	local inPanel = panel and inside(panel.Frame, point)
+	local found, area = nil, math.huge
+	for item, object in self.MenuOwners do
+		local frame = item.Frame
+		if item.Visible and frame.Parent and inside(frame, point) and isShown(frame) then
+			local usable
+			if inPanel then
+				usable = frame:IsDescendantOf(panel.Frame)
+			else
+				usable = frame:IsDescendantOf(self.CurrentTab.Page) and not (panel and frame:IsDescendantOf(panel.Frame))
+				-- Not the part of a row that has scrolled out of its column.
+				local node = frame.Parent
+				while usable and node and node ~= self.CurrentTab.Page do
+					if node:IsA("ScrollingFrame") and not inside(node, point) then usable = false end
+					node = node.Parent
+				end
+			end
+			if usable then
+				local chip = object.Chip or (object.Keybind and object.Keybind.Chip)
+				if chip and inside(chip, point) then return false end
+				local size = frame.AbsoluteSize
+				if size.X * size.Y < area then found, area = object, size.X * size.Y end
+			end
+		end
+	end
+	if not found then return false end
+	if dropdown then dropdown:Toggle(false) end
+	self:_hideTip()
+	return self:OpenElementMenu(found, point)
+end
+
+
+-------------------------------------------------------------------------------
+-- Plugins: every .lua file in Blossom/Plugins runs once the menu is built, with a Plugin object
+-- as its argument. Each plugin may make one tab, which goes under a "Plugins" category; the
+-- category only exists while some plugin has a tab. Plugins can be turned off on the Settings
+-- page, which removes their tab and everything they connected through the Plugin object.
+-------------------------------------------------------------------------------
+
+local PLUGIN_FOLDER = "Blossom/Plugins"
+local PLUGIN_CATEGORY = "Plugins"
+-- The names of plugins the user turned off, saved so they stay off.
+local PluginStore = { Path = "Blossom/plugins.json", Memory = {} }
+
+function PluginStore.read()
+	if typeof(readfile) == "function" and typeof(isfile) == "function" then
+		if not isfile(PluginStore.Path) then return {} end
+		local ok, data = pcall(function() return HttpService:JSONDecode(readfile(PluginStore.Path)) end)
+		local off = {}
+		if ok and type(data) == "table" and type(data.Disabled) == "table" then
+			for _, name in data.Disabled do
+				if type(name) == "string" then off[name] = true end
+			end
+		end
+		return off
+	end
+	return table.clone(PluginStore.Memory)
+end
+
+function PluginStore.write(off)
+	if typeof(writefile) ~= "function" then
+		PluginStore.Memory = table.clone(off)
+		return
+	end
+	local list = {}
+	for name in off do table.insert(list, name) end
+	table.sort(list)
+	if typeof(isfolder) == "function" and not isfolder("Blossom") then makefolder("Blossom") end
+	writefile(PluginStore.Path, HttpService:JSONEncode({ Disabled = list }))
+end
+
+-- What Plugin.Window offers: enough to talk to the rest of the menu, but not to build tabs.
+local PluginWindowMethods = {
+	Notify = true, Dialog = true, GetFlag = true, OnFlag = true, SelectTab = true, SetVisible = true,
+	SaveConfig = true, LoadConfig = true, ListConfigs = true,
+}
+
+local function pluginNameOf(path)
+	return string.match(path, "([^/\\]+)%.luau?$")
+end
+
+-- Finds plugins: those passed to Blossom.new({ Plugins = { Name = function(Plugin) end } }), then
+-- the files in Blossom/Plugins. Keeps the entries of plugins already known.
+function Window:_scanPlugins()
+	local found, seen = {}, {}
+	local function add(name, fields)
+		if seen[name] then return end
+		seen[name] = true
+		local plugin = self.PluginByName[name] or { Name = name, Loaded = false, Cleanup = {} }
+		plugin.Source, plugin.Path = fields.Source, fields.Path
+		self.PluginByName[name] = plugin
+		table.insert(found, plugin)
+	end
+	for name, source in self.PluginSources do
+		if type(name) == "string" then add(name, { Source = source }) end
+	end
+	if self.PluginFolderOn and typeof(listfiles) == "function" and typeof(isfolder) == "function" then
+		if not isfolder(PLUGIN_FOLDER) and typeof(makefolder) == "function" then
+			-- Made up front so users can find where scripts go.
+			pcall(function()
+				if not isfolder("Blossom") then makefolder("Blossom") end
+				makefolder(PLUGIN_FOLDER)
+			end)
+		end
+		local ok, paths = pcall(listfiles, PLUGIN_FOLDER)
+		if ok and type(paths) == "table" then
+			for _, path in paths do
+				local name = pluginNameOf(path)
+				if name then add(name, { Path = path }) end
+			end
+		end
+	end
+	table.sort(found, function(a, b) return string.lower(a.Name) < string.lower(b.Name) end)
+	-- Plugins whose file is gone are unloaded and forgotten.
+	for name, plugin in self.PluginByName do
+		if not seen[name] then
+			self:UnloadPlugin(name)
+			self.PluginByName[name] = nil
+		end
+	end
+	self.Plugins = found
+end
+
+local function runCleanup(plugin)
+	local jobs = plugin.Cleanup
+	plugin.Cleanup = {}
+	for index = #jobs, 1, -1 do
+		local job = jobs[index]
+		local ok, err = pcall(function()
+			if type(job) == "function" then
+				job()
+			elseif type(job) == "thread" then
+				task.cancel(job)
+			else
+				job:Disconnect()
+			end
+		end)
+		if not ok then warn(("Blossom: plugin %s cleanup failed: %s"):format(plugin.Name, tostring(err))) end
+	end
+end
+
+-- The object a plugin script receives as `...` (or as the argument of a function it returns).
+function Window:_pluginContext(plugin)
+	local win = self
+	local context = { Name = plugin.Name, Path = plugin.Path }
+	context.Window = setmetatable({}, {
+		__index = function(_, key)
+			if key == "Flags" then return win.Flags end
+			if PluginWindowMethods[key] then
+				return function(_, ...) return win[key](win, ...) end
+			end
+			return nil
+		end,
+		__newindex = function() error("Plugin.Window is read-only", 2) end,
+	})
+	-- The plugin's one tab, under the Plugins category. Asking again returns the same tab.
+	function context:Tab(options)
+		if plugin.Tab then
+			warn(("Blossom: plugin %s already has a tab; each plugin gets one"):format(plugin.Name))
+			return plugin.Tab
+		end
+		options = table.clone(options or {})
+		options.Name = options.Name or plugin.Name
+		options.Category = PLUGIN_CATEGORY
+		-- Tabs the menu script adds later shouldn't fall into the Plugins category.
+		local last = win.LastCategory
+		local tab = win:Tab(options)
+		win.LastCategory = last
+		tab.Plugin = plugin
+		plugin.Tab = tab
+		return tab
+	end
+	-- Connections, threads and functions handed over here are undone when the plugin unloads.
+	function context:Connect(signal, fn)
+		local connection = signal:Connect(fn)
+		table.insert(plugin.Cleanup, connection)
+		return connection
+	end
+	function context:Spawn(fn, ...)
+		local thread = task.spawn(fn, ...)
+		table.insert(plugin.Cleanup, thread)
+		return thread
+	end
+	function context:OnUnload(fn)
+		table.insert(plugin.Cleanup, fn)
+	end
+	function context:IsLoaded()
+		return plugin.Loaded and plugin.Context == context
+	end
+	return context
+end
+
+function Window:_pluginStatus(plugin)
+	local row = self.PluginRows and self.PluginRows[plugin.Name]
+	if not row then return end
+	local text
+	if plugin.Error then
+		text = "Error: " .. plugin.Error
+	elseif plugin.Loaded then
+		text = plugin.Tab and ("Loaded, in the %s tab"):format(plugin.Tab.Name) or "Loaded, no tab"
+	else
+		text = "Off"
+	end
+	row.Toggle:Set(plugin.Loaded or (plugin.Error ~= nil and not self.PluginsOff[plugin.Name]), true)
+	row.Toggle:SetDescription(text)
+end
+
+-- Runs a plugin. Returns true if it loaded, or false and the error.
+function Window:LoadPlugin(name)
+	local plugin = self.PluginByName[name]
+	if not plugin then return false, "no plugin named " .. tostring(name) end
+	if plugin.Loaded then return true end
+	local chunk, err = nil, nil
+	if type(plugin.Source) == "function" then
+		chunk = plugin.Source
+	else
+		local text = plugin.Source
+		if plugin.Path then
+			local ok, result = pcall(readfile, plugin.Path)
+			if ok then text = result else err = tostring(result) end
+		end
+		if text and not err then
+			if typeof(loadstring) ~= "function" then
+				err = "this executor has no loadstring"
+			else
+				chunk, err = loadstring(text, "=" .. name)
+			end
+		end
+	end
+	if chunk then
+		local context = self:_pluginContext(plugin)
+		plugin.Loaded, plugin.Context, plugin.Error = true, context, nil
+		local resizeMark, connectionMark = #self.ResizeJobs, #self.Connections
+		local ok, result = pcall(chunk, context)
+		if ok and type(result) == "function" then ok, result = pcall(result, context) end
+		-- What the plugin's elements registered while it ran, removed again when it unloads.
+		plugin.ResizeJobs = table.move(self.ResizeJobs, resizeMark + 1, #self.ResizeJobs, 1, {})
+		plugin.Connections = table.move(self.Connections, connectionMark + 1, #self.Connections, 1, {})
+		if ok then
+			-- Values from a config loaded before the plugin was, or from before it was turned off.
+			for flag, object in self.Flags do
+				local value = self.UnclaimedValues[flag]
+				if value ~= nil and plugin.Tab and self:_ownedByTab(object, plugin.Tab) then
+					self.UnclaimedValues[flag] = nil
+					decodeInto(object, value)
+				end
+			end
+			self:_pluginStatus(plugin)
+			return true
+		end
+		err = result
+		self:UnloadPlugin(name)
+	end
+	plugin.Error = tostring(err)
+	warn(("Blossom: plugin %s failed: %s"):format(name, plugin.Error))
+	self:Notify({ Text = ('Plugin "%s" failed to load.'):format(name), Icon = "cube" })
+	self:_pluginStatus(plugin)
+	return false, plugin.Error
+end
+
+-- Stops a plugin: runs its OnUnload functions, disconnects what it connected through the Plugin
+-- object and removes its tab. Its settings are kept and come back when it loads again.
+function Window:UnloadPlugin(name)
+	local plugin = self.PluginByName[name]
+	if not plugin or not plugin.Loaded then return end
+	plugin.Loaded, plugin.Context = false, nil
+	runCleanup(plugin)
+	for _, connection in plugin.Connections or {} do
+		pcall(function() connection:Disconnect() end)
+		local at = table.find(self.Connections, connection)
+		if at then table.remove(self.Connections, at) end
+	end
+	for _, job in plugin.ResizeJobs or {} do
+		local at = table.find(self.ResizeJobs, job)
+		if at then table.remove(self.ResizeJobs, at) end
+	end
+	plugin.Connections, plugin.ResizeJobs = nil, nil
+	if plugin.Tab then
+		self:_removeTab(plugin.Tab)
+		plugin.Tab = nil
+	end
+	self:_pluginStatus(plugin)
+end
+
+-- Turns a plugin on or off and remembers the choice.
+function Window:SetPluginEnabled(name, enabled)
+	if not self.PluginByName[name] then return false end
+	self.PluginsOff[name] = (not enabled) or nil
+	PluginStore.write(self.PluginsOff)
+	if enabled then
+		return self:LoadPlugin(name)
+	end
+	self.PluginByName[name].Error = nil
+	self:UnloadPlugin(name)
+	return true
+end
+
+-- Looks for new or removed files, then runs every plugin that's on (already running ones restart).
+function Window:ReloadPlugins()
+	for _, plugin in self.Plugins do self:UnloadPlugin(plugin.Name) end
+	self:_scanPlugins()
+	self:_syncPluginRows()
+	for _, plugin in self.Plugins do
+		plugin.Error = nil
+		if not self.PluginsOff[plugin.Name] then self:LoadPlugin(plugin.Name) end
+	end
+	for _, plugin in self.Plugins do self:_pluginStatus(plugin) end
+end
+
+-- True when an element (or a section, column or entry) lives inside the tab's page.
+function Window:_ownedByTab(value, tab)
+	if type(value) ~= "table" then return false end
+	local page = tab.Page
+	for _, key in { "Frame", "Swatch", "Chip", "Root", "Scroll" } do
+		local inst = rawget(value, key)
+		if typeof(inst) == "Instance" and inst:IsDescendantOf(page) then return true end
+	end
+	local item = rawget(value, "Item")
+	return type(item) == "table" and item ~= value and self:_ownedByTab(item, tab)
+end
+
+-- Takes a tab out of the window with everything the window tracked for its elements.
+function Window:_removeTab(tab)
+	local function owned(value) return self:_ownedByTab(value, tab) end
+	local function prune(list)
+		if not list then return end
+		for index = #list, 1, -1 do
+			if owned(list[index]) then table.remove(list, index) end
+		end
+	end
+	self:CloseFloating()
+	if self.Search and self.Search.Open then self:CloseSearch() end
+	if self.Listening and owned(self.Listening) then self.Listening = nil end
+
+	for flag, record in self.FavMirrors do
+		if owned(record.Object) then self:_unmirror(flag) end
+	end
+	prune(self.FavQueue)
+	for flag, object in self.Flags do
+		if owned(object) then
+			-- Its value waits for the element to come back; outside listeners wait for its flag.
+			local value = encodeValue(object)
+			if value ~= nil then self.UnclaimedValues[flag] = value end
+			if object.Listeners then
+				for _, conn in object.Listeners do
+					if conn.Connected then
+						self.PendingFlags = self.PendingFlags or {}
+						self.PendingFlags[flag] = self.PendingFlags[flag] or {}
+						conn.List = self.PendingFlags[flag]
+						table.insert(conn.List, conn)
+					end
+				end
+			end
+			self.Flags[flag] = nil
+		end
+	end
+	for _, bind in table.clone(self.Binds) do
+		if owned(bind) and self.HotkeyEntries[bind] then self:SetHotkeyActive(bind, false) end
+	end
+	prune(self.Binds)
+	prune(self.Colors)
+	prune(self.Index)
+	prune(self.Dependents)
+	prune(self.Lockers)
+	prune(self.Sections)
+	prune(self.Columns)
+	for _, map in { self.FlagOwners, self.MenuOwners } do
+		for key in map do
+			if owned(key) then map[key] = nil end
+		end
+	end
+
+	local at = table.find(self.Tabs, tab)
+	if at then table.remove(self.Tabs, at) end
+	for _, category in self.CategoryList do
+		local index = table.find(category.Tabs, tab)
+		if index then
+			table.remove(category.Tabs, index)
+			-- An empty category goes too, so "Plugins" only shows while a plugin has a tab.
+			if #category.Tabs == 0 then
+				category.Label:Destroy()
+				table.remove(self.CategoryList, table.find(self.CategoryList, category))
+				if self.LastCategory == category then self.LastCategory = self.CategoryList[#self.CategoryList] end
+			end
+			break
+		end
+	end
+	at = table.find(self.RootTabs, tab)
+	if at then table.remove(self.RootTabs, at) end
+
+	if self.CurrentTab == tab then
+		self.CurrentTab = nil
+		local fallback = self.Tabs[1]
+		if fallback then
+			self:SelectTab(fallback, true)
+		else
+			self.Indicator.Visible = false
+		end
+	end
+	tab.Button:Destroy()
+	tab.Page:Destroy()
+	self:Relayout()
+end
+
+-- The Plugins section on the Settings page: a toggle per plugin, with its status underneath.
+function Window:_syncPluginRows()
+	local section = self.PluginSection
+	if not section then return end
+	self.PluginRows = self.PluginRows or {}
+	for name, row in self.PluginRows do
+		if not self.PluginByName[name] then
+			section:_removeItem(row.Toggle.Item)
+			self.PluginRows[name] = nil
+		end
+	end
+	for _, plugin in self.Plugins do
+		if not self.PluginRows[plugin.Name] then
+			local name = plugin.Name
+			local toggle = section:Toggle({
+				Name = name, Default = not self.PluginsOff[name], NoSave = true, Description = "Off",
+				Callback = function(value) self:SetPluginEnabled(name, value) end,
+			})
+			self.PluginRows[name] = { Toggle = toggle }
+			self:_pluginStatus(plugin)
+		end
+	end
+	local empty = self.PluginEmpty and self.PluginEmpty.Item
+	if empty and empty.Visible ~= (#self.Plugins == 0) then setItemShown(empty, #self.Plugins == 0, true) end
+end
+
+function Window:_buildPluginSection(tab)
+	local section = tab:Section({ Name = "Plugins", Icon = "cube", Side = 2 })
+	self.PluginSection = section
+	section:Button({ Name = "Reload Plugins", Callback = function() self:ReloadPlugins() end })
+	self.PluginEmpty = section:Paragraph({ Text = "No plugins yet. Put .lua files in " .. PLUGIN_FOLDER .. " and press Reload." })
+	self:_syncPluginRows()
 end
 
 function Window:BuildSettings(tab)
@@ -4658,6 +6166,8 @@ function Window:BuildSettings(tab)
 	menu:Dropdown({ Name = "Font", Options = FontOrder, Default = "Inter", NoSave = true, Callback = function(value) self:SetFont(value) end })
 	menu:Dropdown({ Name = "Text Weight", Options = WeightOrder, Default = BodyWeight.Name, NoSave = true, Callback = function(value) self:SetTextWeight(value) end })
 
+	if self.PluginsOn then self:_buildPluginSection(tab) end
+
 	if saved then
 		task.defer(function()
 			if self:LoadConfig(saved) then self:Notify(('Autoloaded "%s".'):format(saved)) end
@@ -4725,9 +6235,16 @@ function Window:_placeOverlays()
 		self.Watermark.Position = Offset(floor((size.X - self.Watermark.Size.X.Offset) / 2), size.Y - 44)
 	end
 	if self.Hotkeys and not self.Moved[self.Hotkeys] then self.Hotkeys.Position = Offset(14, floor((size.Y - 300) / 2)) end
+	if self.NotifyStack and #self.NotifyStack > 0 then self:_stackNotifications() end
 end
 
 function Window:Destroy()
+	for _, plugin in self.Plugins or {} do
+		if plugin.Loaded then
+			plugin.Loaded = false
+			runCleanup(plugin)
+		end
+	end
 	for _, connection in self.Connections do connection:Disconnect() end
 	table.clear(Jobs)
 	table.clear(JobBuffer)
@@ -4816,6 +6333,13 @@ function Blossom.new(options)
 		Visible = true, ThemeName = options.Theme or "Blossom", MenuKey = options.MenuKey or Enum.KeyCode.RightShift,
 		LastPopupTime = 0, DropdownClosedAt = 0, Dependents = {}, DialogQueue = {},
 	}, Window)
+	win.FavouritesOn = options.Favourites ~= false
+	win.Favourites, win.FavMirrors, win.FavGroups, win.FavQueue, win.MenuOwners = win.FavouritesOn and FavouritesStore.read() or {}, {}, {}, {}, {}
+	-- Plugins = false turns them off; a table adds plugins written in the menu script itself.
+	win.PluginsOn = options.Plugins ~= false
+	win.PluginSources = type(options.Plugins) == "table" and options.Plugins or {}
+	win.PluginFolderOn = win.PluginsOn
+	win.Plugins, win.PluginByName, win.PluginsOff, win.UnclaimedValues = {}, {}, PluginStore.read(), {}
 	ensureLoop()
 	LastWindow, Focus = win, win
 	if globalEnv then globalEnv.__BlossomWindow = win end
@@ -4864,11 +6388,12 @@ function Blossom.new(options)
 	win.Panels = new("Frame", { Name = "Panels", Size = Dim2(1, 0, 1, 0), ZIndex = 38 }, screen)
 	win.Popups = new("Frame", { Name = "Popups", Size = Dim2(1, 0, 1, 0), ZIndex = 40 }, screen)
 	win.Dropdowns = new("Frame", { Name = "Dropdowns", Size = Dim2(1, 0, 1, 0), ZIndex = 45 }, screen)
-	win.Notifications = new("Frame", { Name = "Notifications", Position = Offset(16, 16), Size = Offset(400, 600), ZIndex = 50 }, screen)
+	win.Notifications = new("Frame", { Name = "Notifications", Size = Dim2(1, 0, 1, 0), ZIndex = 50 }, screen)
 
 	win:_buildWatermark(options)
 	win:_buildHotkeys()
 	win:_buildKeybindMenu()
+	win:_buildElementMenu()
 	win:_buildPicker()
 	win:_buildSearch()
 	table.insert(win.ResizeJobs, function()
@@ -4879,7 +6404,10 @@ function Blossom.new(options)
 	win.WatermarkLayout()
 	table.insert(win.Connections, screen:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() win:_placeOverlays() end))
 
-	win:_makeDraggable(root, holder, function(point) return not win:_overControl(point) end)
+	win:_makeDraggable(root, holder, function(point) return not win:_overControl(point) end, {
+		Start = function() win.Fader:Hold() end,
+		Stop = function() win.Fader:Release() end,
+	})
 
 	table.insert(win.Connections, UserInputService.InputBegan:Connect(function(input, processed)
 		if isClick(input) then
@@ -4944,6 +6472,7 @@ function Blossom.new(options)
 					listening.Key = isKey and input.KeyCode or input.UserInputType
 				end
 				listening.Refresh()
+				changed(listening, listening.Key, listening.Mode)
 			elseif isClick(input) then
 				win.Listening = nil
 				listening.Listening = false
@@ -4955,10 +6484,11 @@ function Blossom.new(options)
 			win:CloseSettings()
 			return
 		end
+		if input.UserInputType == Enum.UserInputType.MouseButton2 and win:_elementMenuAt(mousePos()) then return end
 		if processed then return end
 		if input.KeyCode == win.MenuKey then win:Toggle() end
 		for _, object in win.Binds do
-			if object.Key and (object.Key == input.KeyCode or object.Key == input.UserInputType) then
+			if object.Key and not object.Owner.Locked and (object.Key == input.KeyCode or object.Key == input.UserInputType) then
 				fire(object.OnPress)
 			end
 		end
@@ -4979,6 +6509,9 @@ function Blossom.new(options)
 		if dropdown then
 			if inside(dropdown.Panel, point) then return end
 			dropdown:Toggle(false)
+		end
+		for _, target in win.WheelTargets or {} do
+			if target(point, input.Position.Z) then return end
 		end
 		for _, column in win.CurrentTab.Columns do
 			if inside(column.Scroll, point) then
@@ -5034,6 +6567,15 @@ function Blossom.new(options)
 		if sections then
 			for section in sections do section:Layout(true) end
 		end
+		if win.Lockers then
+			for _, entry in win.Lockers do
+				local locked = entry:Evaluate()
+				if locked ~= entry.Item.LockCond then
+					entry.Item.LockCond = locked
+					applyLock(win, entry.Item)
+				end
+			end
+		end
 		if colorClock >= 1 / 30 then
 			colorClock = 0
 			for _, color in win.Colors do
@@ -5054,6 +6596,14 @@ function Blossom.new(options)
 	win:_remeasureSoon()
 	holder.Visible, win.Visible = false, false
 	win.Watermark.Visible, win.Hotkeys.Visible = false, false
+	if win.PluginsOn then win:_scanPlugins() end
+	-- Plugins run once the menu script has built its own tabs, so their category comes last.
+	task.defer(function()
+		if win.Screen.Parent == nil or not win.PluginsOn then return end
+		for _, plugin in win.Plugins do
+			if not win.PluginsOff[plugin.Name] then win:LoadPlugin(plugin.Name) end
+		end
+	end)
 	task.defer(function()
 		if win.Screen.Parent == nil then return end
 		win:SetVisible(true)

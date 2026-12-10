@@ -1,4 +1,4 @@
-local Base = require("@routes/Base")
+local Base = require("@core/Base")
 local Hooks = { Live = {} }
 Hooks.__index = Hooks
 
@@ -63,6 +63,17 @@ function Hooks.Cleanup()
 	end
 
 	return restored, failed
+end
+
+--@ finds the index of an upvalue that is a function with the given name
+function Hooks.FetchUpvalue(func, name)
+	for Index, Value in debug.getupvalues(func) do
+		if typeof(Value) == "function" and debug.getinfo(Value).name == name then
+			return Index
+		end
+	end
+
+	return nil
 end
 
 Base.OnCleanup(function()
