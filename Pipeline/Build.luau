@@ -8,6 +8,8 @@
 	<ConfigName>    build that configuration without prompting
 	All             build every configuration without prompting
 	Deploy [Name]   build a configuration, then publish it as a GitHub release with notes
+	Deploy <Name> <Version> <NotesFile>
+	                the same without the prompts: the version and the notes (a markdown file) are given, nothing is asked
 ]]
 
 --// Imports
@@ -216,7 +218,7 @@ local function Build(Options, Version)
 end
 
 --// Deploy
-local function Deploy(Options, Version)
+local function Deploy(Options, Version, NotesFile)
 	local GhCfg = Config.deployment and Config.deployment.github
 	if not (Config.deployment and Config.deployment.enabled and GhCfg and GhCfg.enabled == true) then
 		print("Deployment is disabled in the pcmp configuration file.")
@@ -233,14 +235,15 @@ local function Deploy(Options, Version)
 		return
 	end
 
-	if not Io.prompt("confirm", `Publish {Options.name} {Version} as a GitHub release?`) then
+	-- with a notes file given the whole run is unattended: the file is the notes, and there is nothing to confirm
+	if not NotesFile and not Io.prompt("confirm", `Publish {Options.name} {Version} as a GitHub release?`) then
 		print("Deployment cancelled.")
 		return
 	end
 
-	Fs.writeFile(ReleaseBody, `# {GhCfg.repo} {Version}\n\n`)
+	Fs.writeFile(ReleaseBody, `# {GhCfg.repo} {Version}\n\n` .. (NotesFile and Fs.readFile(NotesFile) or ""))
 
-	if Process.os == "windows" then
+	if Process.os == "windows" and not NotesFile then
 		Process.exec("powershell", {
 			"-ExecutionPolicy",
 			"Bypass",
@@ -255,7 +258,7 @@ local function Deploy(Options, Version)
 		print("Notes window closed.")
 	end
 
-	if not Io.prompt("confirm", "Release notes saved? Confirm to publish") then
+	if not NotesFile and not Io.prompt("confirm", "Release notes saved? Confirm to publish") then
 		print("Deployment cancelled.")
 		if Fs.isFile(ReleaseBody) then
 			Fs.removeFile(ReleaseBody)
@@ -380,12 +383,12 @@ local function Main()
 		end
 
 		local Options = FindConfig(Deployable[Selected])
-		local Version = Io.prompt("text", "Release version (vMAJOR.MINOR.PATCH)")
+		local Version = Process.args[4] or Io.prompt("text", "Release version (vMAJOR.MINOR.PATCH)")
 
 		GenerateModules()
 
 		if Build(Options, Version) then
-			Deploy(Options, Version)
+			Deploy(Options, Version, Process.args[5])
 		end
 	else
 		local Names = {}
