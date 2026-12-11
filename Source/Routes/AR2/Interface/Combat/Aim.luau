@@ -134,7 +134,7 @@ return function(self)
 
 	--@ trigger bot
 	do
-		local Section = Tab:Section({ Name = "Trigger Bot", Icon = "bullet", Side = 2, Collapsible = true })
+		local Section = Tab:Section({ Name = "Trigger Bot", Icon = "bullet", Side = 1, Collapsible = true })
 
 		local Enabled = Section:Toggle({
 			Name = "Enabled",
@@ -158,6 +158,47 @@ return function(self)
 			Default = true,
 			Tooltip = "Off: also fires when the target is behind a wall.",
 			Flag = "Combat/Trigger/Visible",
+			DependsOn = Enabled,
+		})
+	end
+
+	--@ autoshoot
+	do
+		local Section = Tab:Section({ Name = "Autoshoot", Icon = "bullet", Side = 1, Collapsible = true })
+
+		local Enabled = Section:Toggle({
+			Name = "Enabled",
+			Default = false,
+			Keybind = false,
+			KeybindName = "Autoshoot",
+			Description = "Fires by itself whenever a target is inside the circle, even if your crosshair is off it.",
+			Flag = "Combat/Auto/Enabled",
+		})
+		Section:Slider({
+			Name = "Delay",
+			Min = 0,
+			Max = 500,
+			Default = 40,
+			Suffix = "ms",
+			Tooltip = "How long a target must stay in the circle before it fires.",
+			Flag = "Combat/Auto/Delay",
+			DependsOn = Enabled,
+		})
+		Section:Slider({
+			Name = "Circle Size",
+			Min = 10,
+			Max = 600,
+			Default = 150,
+			Suffix = "px",
+			Tooltip = "Only targets this close to your mouse count. Range, checks and priority come from Selection.",
+			Flag = "Combat/Auto/FOV",
+			DependsOn = Enabled,
+		})
+		Section:Toggle({
+			Name = "Needs Aim",
+			Default = true,
+			Tooltip = "Only fires while silent aim or camera aim is active (their keys held). Off: fires wherever you are looking.",
+			Flag = "Combat/Auto/NeedsAim",
 			DependsOn = Enabled,
 		})
 	end
@@ -273,7 +314,7 @@ return function(self)
 
 	--@ indicators
 	do
-		local Section = Tab:Section({ Name = "Indicators", Icon = "layout", Side = 1, Collapsible = true })
+		local Section = Tab:Section({ Name = "Indicators", Icon = "layout", Side = 2, Collapsible = true })
 
 		Section:Toggle({
 			Name = "Highlight Target",

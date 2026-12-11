@@ -4040,12 +4040,26 @@ function Window:Notify(options)
 	task.delay(options.Duration or 3, entry.Dismiss)
 end
 
--- Notifications stack in the lower middle of the screen, just above the watermark's spot: the
--- newest at the bottom, older ones pushed up. Each is centred on whole pixels.
+-- Where the newest notification sits: the lower middle of the screen, just above the watermark's spot. A script can
+-- set Window.NotifyLimit to a function returning the height (in screen pixels from the top) they have to stay above,
+-- for a bar of its own along the bottom of the screen; nothing, or a failing call, leaves the default.
+function Window:_notifyBottom()
+	local bottom = self.Screen.AbsoluteSize.Y - 44 - 8 - 28
+	local limit = self.NotifyLimit
+	if limit then
+		local ok, y = pcall(limit)
+		if ok and type(y) == "number" then bottom = math.min(bottom, floor(y) - 8 - 28) end
+	end
+	return bottom
+end
+
+-- Notifications stack in the lower middle of the screen: the newest at the bottom, older ones pushed up. Each is
+-- centred on whole pixels.
 function Window:_stackNotifications()
 	local size = self.Screen.AbsoluteSize
 	if size.X <= 0 then return end
-	local bottom = size.Y - 44 - 8 - 28
+	local bottom = self:_notifyBottom()
+	self.NotifyBottom = bottom
 	for index, item in self.NotifyStack do
 		local frame = item.Frame
 		local x = floor((size.X - frame.Size.X.Offset) / 2)
@@ -6584,6 +6598,10 @@ function Blossom.new(options)
 		clock += dt
 		colorClock += dt
 		win:_flushThemeColors(dt)
+		-- the bar they stay above can move (an item equipped makes it taller)
+		if win.NotifyLimit and #win.NotifyStack > 0 and win:_notifyBottom() ~= win.NotifyBottom then
+			win:_stackNotifications()
+		end
 		if win.OpenDropdown then win.OpenDropdown.Follow() end
 		if win.CurrentTab then
 			for _, column in win.CurrentTab.Columns do

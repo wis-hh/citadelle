@@ -34,6 +34,22 @@ return function(self)
 			Tooltip = "Leaves the game as soon as one is found. Testers count too.",
 			Flag = "Misc/Staff/Leave",
 		})
+
+		local Nearby = Section:Toggle({
+			Name = "Nearby Player Alert",
+			Default = true,
+			Description = "A notification when a player comes within range. Squad mates are left out.",
+			Flag = "Misc/NearbyPlayer",
+		})
+		Nearby:Settings():Slider({ Name = "Range", Min = 20, Max = 500, Default = 120, Suffix = " st", Tooltip = "How close a player has to get.", Flag = "Misc/NearbyPlayer/Range" })
+
+		local Low = Section:Toggle({
+			Name = "Low Health Alert",
+			Default = true,
+			Description = "A notification when your health drops under the set share.",
+			Flag = "Misc/LowHealth",
+		})
+		Low:Settings():Slider({ Name = "Threshold", Min = 5, Max = 80, Default = 35, Suffix = "%", Tooltip = "The share of full health.", Flag = "Misc/LowHealth/Threshold" })
 	end
 
 	--@ staff

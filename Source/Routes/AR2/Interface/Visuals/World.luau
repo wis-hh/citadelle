@@ -34,7 +34,7 @@ return function(self)
 
 	--@ color
 	do
-		local Section = Tab:Section({ Name = "Color", Icon = "smile", Side = 1, Collapsible = true })
+		local Section = Tab:Section({ Name = "Color", Icon = "smile", Side = 2, Collapsible = true })
 
 		Section:Toggle({
 			Name = "Sky Tint",
@@ -85,7 +85,7 @@ return function(self)
 
 	--@ screen effects
 	do
-		local Section = Tab:Section({ Name = "Effects", Icon = "layout", Side = 2, Description = "Turn off the game's screen effects" })
+		local Section = Tab:Section({ Name = "Effects", Icon = "layout", Side = 1, Description = "Turn off the game's screen effects" })
 
 		Section:Toggle({ Name = "No Blur", Default = false, Description = "Removes the damage, menu and radial menu blur.", Flag = "World/NoBlur" })
 		Section:Toggle({ Name = "No Bloom", Default = false, Tooltip = "Removes the glow around bright lights.", Flag = "World/NoBloom" })

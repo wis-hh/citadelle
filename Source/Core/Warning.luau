@@ -13,6 +13,7 @@ local Colors = {
 	Element = Color3.fromRGB(35, 36, 39),
 	Hovered = Color3.fromRGB(58, 60, 64),
 	Danger = Color3.fromRGB(214, 92, 84),
+	Accent = Color3.fromRGB(104, 150, 222),
 }
 
 local InterFont = "rbxassetid://12187365364" -- the menu's Inter
@@ -63,7 +64,8 @@ local function Inter(Weight)
 end
 
 -- Shows the warning and yields until it is answered. Returns true for Continue, false for Cancel.
--- Options: Title, Text, Confirm, Cancel, Delay (seconds before Continue can be pressed).
+-- Options: Title, Text, Confirm, Cancel, Delay (seconds before Continue can be pressed), Accent (the title and Confirm
+-- color, red unless given), Code (a line shown in a box below the text, selectable so it can be copied by hand).
 function Warning.Ask(Options)
 	local Parent = CoreGui
 	if typeof(gethui) == "function" then
@@ -114,7 +116,7 @@ function Warning.Ask(Options)
 		Text = Options.Title or "Warning",
 		FontFace = Inter(Enum.FontWeight.Bold),
 		TextSize = 17,
-		TextColor3 = Colors.Danger,
+		TextColor3 = Options.Accent or Colors.Danger,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		BackgroundTransparency = 1,
 		Size = UDim2.new(1, 0, 0, 20),
@@ -134,8 +136,35 @@ function Warning.Ask(Options)
 		AutomaticSize = Enum.AutomaticSize.Y,
 	}, Card)
 
+	if Options.Code then
+		local Box = New("TextBox", {
+			LayoutOrder = 3,
+			Text = Options.Code,
+			Font = Enum.Font.RobotoMono,
+			TextSize = 12,
+			TextColor3 = Colors.Text,
+			TextWrapped = true,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = Enum.TextYAlignment.Top,
+			TextEditable = false,
+			ClearTextOnFocus = false,
+			MultiLine = true,
+			BackgroundColor3 = Colors.Element,
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+		}, Card)
+		Round(Box, 4)
+		Stroke(Box, Colors.Outline)
+		New("UIPadding", {
+			PaddingTop = UDim.new(0, 7),
+			PaddingBottom = UDim.new(0, 7),
+			PaddingLeft = UDim.new(0, 8),
+			PaddingRight = UDim.new(0, 8),
+		}, Box)
+	end
+
 	local Row = New("Frame", {
-		LayoutOrder = 3,
+		LayoutOrder = 4,
 		BackgroundTransparency = 1,
 		Size = UDim2.new(1, 0, 0, 32),
 	}, Card)
@@ -163,7 +192,7 @@ function Warning.Ask(Options)
 	end
 
 	local Cancel = Button(Options.Cancel or "Cancel", 1, Colors.Element, Colors.Outline)
-	local Confirm = Button(Options.Confirm or "Continue", 2, Colors.Danger, Colors.Danger)
+	local Confirm = Button(Options.Confirm or "Continue", 2, Options.Accent or Colors.Danger, Options.Accent or Colors.Danger)
 
 	for _, Object in { Cancel, Confirm } do
 		local Base = Object.BackgroundColor3

@@ -326,10 +326,12 @@ end
 --// Run
 local ExitCode = 0
 
+-- Modules.luau is written right before the bundling and not when the script starts: the prompts below can sit open for
+-- minutes, and any other build that finishes meanwhile removes the file (CleanupModules), which left a deploy with
+-- nothing to bundle.
 local function Main()
-	GenerateModules()
-
 	if Mode == "All" then
+		GenerateModules()
 		-- process.exec yields, so each darklua run goes in parallel while the others wait on it
 		GenerateIcons()
 
@@ -380,6 +382,8 @@ local function Main()
 		local Options = FindConfig(Deployable[Selected])
 		local Version = Io.prompt("text", "Release version (vMAJOR.MINOR.PATCH)")
 
+		GenerateModules()
+
 		if Build(Options, Version) then
 			Deploy(Options, Version)
 		end
@@ -400,6 +404,7 @@ local function Main()
 		local Options = BuildConfigs[Selected]
 		local Version = Options.promptVersion and Io.prompt("text", "Build version (vMAJOR.MINOR.PATCH)") or DefaultVersion
 
+		GenerateModules()
 		Build(Options, Version)
 	end
 end

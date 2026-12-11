@@ -1,6 +1,7 @@
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local Stats = game:GetService("Stats")
+local GuiService = game:GetService("GuiService")
 local VirtualUser = game:GetService("VirtualUser")
 local Base = require("@core/Base")
 local Tracker = require("@core/Tracker")
@@ -15,6 +16,116 @@ local function PlayerName(Player)
 end
 
 return function(self)
+	--// Notification position
+	-- The game's hotbar (its slots, with the ammo and combat panel above them when something is equipped) is along the
+	-- bottom of the screen, where notifications would otherwise cover it. Hotbar:GetTop is the game's own number for
+	-- the top of all that, nothing while the hotbar is hidden. It is in the game's gui space, which starts below the
+	-- top bar unless its ScreenGui ignores it, and the menu's screen always starts at the very top.
+	-- The menu asks for this every frame while a notification is up, so it is looked up a few times a second here, in a
+	-- protected call, and the menu is handed the last answer. A failure is said once and the old answer stands.
+	local Top = nil
+	local Said = false
+
+	Tracker.NewThread(function()
+		while true do
+			local Ok, Result = pcall(function()
+				local Hotbar = Game.Interface.Hotbar
+				local Value = Hotbar:GetTop()
+
+				if not Value then
+					return nil
+				end
+
+				local Screen = Hotbar.Gui:FindFirstAncestorWhichIsA("ScreenGui")
+				return Value + (if Screen and not Screen.IgnoreGuiInset then GuiService:GetGuiInset().Y else 0)
+			end)
+
+			if Ok then
+				Top = Result
+			elseif not Said then
+				Said = true
+				warn(`[Citadelle] notification position: {Result}`)
+			end
+
+			task.wait(0.2)
+		end
+	end)
+
+	Base.Window.NotifyLimit = function()
+		return Top
+	end
+	Base.OnCleanup(function()
+		Base.Window.NotifyLimit = nil
+	end)
+
+	--// Low health
+	-- Once when health drops under the set share, and again only after it has been back above it
+	Tracker.NewThread(function()
+		local Warned = false
+
+		while true do
+			task.wait(0.25)
+
+			local Ok, Share, Left = pcall(function()
+				local Current = Game.Classes.Players.get()
+				local Health = Current and Current.Character and Current.Character.Health
+				local Value = Health and Health:Get()
+				return Value and Value / math.max(Health.Max or 100, 1), Value
+			end)
+
+			if Ok and Share and Share > 0 then
+				local Threshold = States["Misc/LowHealth/Threshold"].Value / 100
+
+				if Share >= Threshold + 0.1 then
+					Warned = false
+				elseif Share < Threshold and not Warned and States["Misc/LowHealth"].Value then
+					Warned = true
+					Notify({ Text = `Low health: {math.round(Left)} left`, Icon = "info" })
+				end
+			else
+				Warned = false
+			end
+		end
+	end)
+
+	--// Nearby players
+	-- Said once when someone comes within Range of you, and not again for them until they have left it and a while has
+	-- passed. People in your squad are not counted.
+	Tracker.NewThread(function()
+		local Inside, Last = {}, {}
+
+		while true do
+			task.wait(0.5)
+
+			local Mine = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+			local Range = States["Misc/NearbyPlayer/Range"].Value
+			local Now = os.clock()
+
+			for _, Player in Players:GetPlayers() do
+				local Root = Player ~= LocalPlayer and Mine and Player.Character and Player.Character:FindFirstChild("HumanoidRootPart")
+				local Distance = Root and (Root.Position - Mine.Position).Magnitude
+
+				if Distance and Distance <= Range then
+					if not Inside[Player] then
+						Inside[Player] = true
+
+						local Squad = false
+						pcall(function()
+							Squad = Game.Interface.PlayerList:IsSquadCharacter(Player.Character)
+						end)
+
+						if States["Misc/NearbyPlayer"].Value and not Squad and Now - (Last[Player] or -math.huge) > 30 then
+							Last[Player] = Now
+							Notify({ Text = `{PlayerName(Player)} is nearby  |  {math.round(Distance)} studs`, Icon = "user" })
+						end
+					end
+				else
+					Inside[Player] = nil
+				end
+			end
+		end
+	end)
+
 	--// Anti AFK
 	-- The game has no idle kick of its own (nothing in the client watches for it), only Roblox's 20 minute one, which
 	-- fires Idled first. Any input from VirtualUser resets that timer.

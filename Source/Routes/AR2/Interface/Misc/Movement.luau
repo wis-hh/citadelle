@@ -9,7 +9,7 @@ return function(self)
 
 	--@ spectate
 	do
-		local Section = Tab:Section({ Name = "Spectate", Icon = "user", Side = 1 })
+		local Section = Tab:Section({ Name = "Spectate", Icon = "user", Side = 2 })
 
 		-- spectating is on while Game.SpectateTarget is set: the Spectate button sets it and Stop clears it
 		Section:PlayerList({
@@ -92,6 +92,30 @@ return function(self)
 		})
 	end
 
+	--@ spin bot
+	do
+		local Section = Tab:Section({ Name = "Spin Bot", Icon = "reset", Side = 1 })
+
+		local Spin = Section:Toggle({
+			Name = "Spin Bot",
+			Default = false,
+			Keybind = false,
+			KeybindName = "Spin Bot",
+			Description = "Spins your character on the spot. Other players see it, you do not. Mostly for show, and the server may notice.",
+			Flag = "Misc/Spin/Enabled",
+		})
+		Section:Slider({
+			Name = "Speed",
+			Min = 60,
+			Max = 3600,
+			Default = 720,
+			Suffix = " deg/s",
+			Tooltip = "How fast it turns. 360 is one turn a second.",
+			Flag = "Misc/Spin/Speed",
+			DependsOn = Spin,
+		})
+	end
+
 	--@ teleport
 	do
 		local Section = Tab:Section({ Name = "Teleport", Icon = "globe", Side = 2, Description = "Kills you, then takes you to the player" })
@@ -136,7 +160,7 @@ return function(self)
 
 	--@ respawn
 	do
-		local Section = Tab:Section({ Name = "Respawn", Icon = "reset", Side = 2 })
+		local Section = Tab:Section({ Name = "Respawn", Icon = "reset", Side = 1 })
 
 		local Fast = Section:Toggle({
 			Name = "Fast Respawn",

@@ -775,6 +775,11 @@ return function(self)
 				end
 			end
 
+			-- the shot watcher (Features/Combat/HitNotify.luau) keeps each impact on a player until the server answers
+			if Name == "BulletImpact" and type(Arguments) == "table" and Game.ShotSent then
+				pcall(Game.ShotSent, Arguments.Position)
+			end
+
 			return Encode(self, Name, Arguments, Other)
 		end).Reference
 	end

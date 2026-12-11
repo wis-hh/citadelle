@@ -453,6 +453,49 @@ return function(self)
 		end
 	end))
 
+	--// Spin bot
+	-- Each frame the root is turned by the current angle right before physics, so that is the pose the physics step and
+	-- the network send use, and what other players see. Before the frame is drawn the same turn is taken off again (the
+	-- game's camera and the character's own view read the root after that), so on your screen nothing spins. Only the
+	-- turn is taken off, about the root's own centre, so whatever physics did to the position in between stays.
+	local SpunRoot, Spun, SpinAngle = nil, 0, 0
+
+	local function Unspin()
+		if SpunRoot then
+			if SpunRoot.Parent then
+				SpunRoot.CFrame = SpunRoot.CFrame * CFrame.Angles(0, -Spun, 0)
+			end
+			SpunRoot, Spun = nil, 0
+		end
+	end
+
+	RunService:BindToRenderStep("Citadelle Spin Restore", Enum.RenderPriority.First.Value, Unspin)
+
+	Tracker.Connection(RunService.PreSimulation:Connect(function(Delta)
+		if not States["Misc/Spin/Enabled"].Value then
+			return
+		end
+
+		local Current = Game.Classes.Players.get()
+		local Character = Current and Current.Character
+		local Root = Character and Character.RootPart
+		if not Root or Character.Destroyed or Character.Sitting or Character.Climbing then
+			return
+		end
+
+		-- a turn still on from before (no frame was drawn in between) comes off first
+		Unspin()
+
+		SpinAngle = (SpinAngle + math.rad(States["Misc/Spin/Speed"].Value) * Delta) % (math.pi * 2)
+		Root.CFrame = Root.CFrame * CFrame.Angles(0, SpinAngle, 0)
+		SpunRoot, Spun = Root, SpinAngle
+	end))
+
+	Base.OnCleanup(function()
+		pcall(RunService.UnbindFromRenderStep, RunService, "Citadelle Spin Restore")
+		Unspin()
+	end)
+
 	local Cameras = Game.Libraries.Cameras
 	local Camera
 

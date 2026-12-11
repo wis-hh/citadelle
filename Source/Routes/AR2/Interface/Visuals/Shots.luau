@@ -94,5 +94,11 @@ return function(self)
 			Description = "Who you hit, the damage, their estimated health left and the distance.",
 			Flag = "Combat/Visuals/HitNotify",
 		})
+		Section:Toggle({
+			Name = "Rejected Shots",
+			Default = true,
+			Description = "Tells you when a hit on a player got no answer from the server, so you know it did not count.",
+			Flag = "Combat/Visuals/RejectNotify",
+		})
 	end
 end

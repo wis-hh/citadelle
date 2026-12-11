@@ -83,7 +83,8 @@ return function(self)
 		return Model.Parent ~= nil and (not Humanoid or Humanoid.Health > 0)
 	end
 
-	local function Select()
+	-- FOV is the circle around the mouse to pick from, camera aim's own setting unless given
+	local function Select(FOV)
 		local Enabled = States["Combat/Selection/Checks"].Value
 		local Priority = States["Combat/Selection/Target"].Value
 		local HitPart = HitParts[States["Combat/Silent/Part"].Value] or HitParts.Head
@@ -92,7 +93,7 @@ return function(self)
 		return Targeting.GetClosest({
 			Radius = States["Combat/Selection/Distance"].Value,
 			Filters = Targeting.BuildFilters(Game.Checks, Enabled),
-			FOV = States["Combat/Aim/FOV"].Value,
+			FOV = FOV or States["Combat/Aim/FOV"].Value,
 			Extra = if Enabled["Include Zombies"] and Zombies then Zombies:GetChildren() else nil,
 			Mode = if Priority == "Near Crosshair" then "Mouse" elseif Priority == "Nearest" then "Player" else "Both",
 			Parts = HitPart.Parts,
@@ -256,8 +257,13 @@ return function(self)
 		pcall(RunService.UnbindFromRenderStep, RunService, "Citadelle Aim")
 	end)
 
-	--// Trigger bot
-	local OnSince = nil
+	--// Trigger bot and autoshoot
+	-- Both press the fire button for you and share the one press, so they cannot fight over it. The trigger bot fires
+	-- when a target is under the crosshair. Autoshoot fires when the selection (distance, checks, priority) finds a
+	-- target inside its own FOV circle, which is for use with silent aim or camera aim: those put the shot on the target
+	-- though the crosshair is off it. By default it only fires while one of them is active, since otherwise the shots
+	-- go where you are looking.
+	local OnSince, AutoSince = nil, nil
 	local Pressed, PressedItem = false, nil
 
 	local function Release(Character)
@@ -324,11 +330,12 @@ return function(self)
 	local function StepTrigger()
 		local Character = GetCharacter()
 		local Item = Character and Character.EquippedItem
+		local TriggerOn, AutoOn = States["Combat/Trigger/Enabled"].Value, States["Combat/Auto/Enabled"].Value
 
-		if not States["Combat/Trigger/Enabled"].Value or not Character or not Character.Actions
+		if not (TriggerOn or AutoOn) or not Character or not Character.Actions
 			or not Item or Item.Type ~= "Firearm" or Item.Reloading or Game.SpectateTarget or GuiService.MenuIsOpen
 		then
-			OnSince = nil
+			OnSince, AutoSince = nil, nil
 			Release(Character)
 			return
 		end
@@ -338,16 +345,30 @@ return function(self)
 			PressedItem = Item
 		end
 
-		if not UnderCrosshair(Character) then
+		local Now = os.clock()
+		local Want = false
+
+		if TriggerOn and UnderCrosshair(Character) then
+			OnSince = OnSince or Now
+			Want = Now - OnSince >= States["Combat/Trigger/Delay"].Value / 1000
+		else
 			OnSince = nil
-			Release(Character)
-			return
 		end
 
-		local Now = os.clock()
-		OnSince = OnSince or Now
+		if AutoOn and (not States["Combat/Auto/NeedsAim"].Value or States["Combat/Silent/Enabled"].Value or States["Combat/Aim/Enabled"].Value)
+			and Select(States["Combat/Auto/FOV"].Value)
+		then
+			AutoSince = AutoSince or Now
+			Want = Want or Now - AutoSince >= States["Combat/Auto/Delay"].Value / 1000
+		else
+			AutoSince = nil
+		end
 
-		if Now - OnSince < States["Combat/Trigger/Delay"].Value / 1000 then
+		if not Want then
+			-- a target that is there but not for long enough yet keeps the press it has, one that is gone ends it
+			if not OnSince and not AutoSince then
+				Release(Character)
+			end
 			return
 		end
 

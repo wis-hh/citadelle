@@ -1,5 +1,6 @@
 local Players = game:GetService("Players")
 local Warning = require("@core/Warning")
+local Updates = require("@core/Updates")
 
 -- Load requires the route only when called: requiring it builds the menu, so nothing of it exists until the warning is
 -- accepted
@@ -15,8 +16,48 @@ local Routes = {
 
 for _, Route in Routes do
 	if Route.UniverseId and Route.UniverseId == game.GameId then
+		-- the update check runs while the game is still starting, so it costs no waiting
+		local Update = nil
+		task.spawn(function()
+			Update = Updates.Check()
+		end)
+
 		-- nothing loads until the character is in the world for the first time, past the game's menus
 		Warning.WaitForCharacter()
+
+		local Waited = os.clock()
+		while not Update and os.clock() - Waited < 8 do
+			task.wait(0.1)
+		end
+
+		-- a newer version, beta or not: it is offered before anything of this one loads. Execute runs its loadstring in
+		-- place of this script, Skip goes on with this one.
+		if Update and Update.Status == "Available" then
+			local Latest = Update.Latest
+
+			local Execute = Warning.Ask({
+				Title = "Update available",
+				Text = `{Latest.Tag}{Latest.Beta and " (beta)" or ""} is out, and this is {Update.Current}. Execute loads the new version now, Skip keeps going with this one.`,
+				Code = Update.Loadstring,
+				Accent = Color3.fromRGB(104, 150, 222),
+				Confirm = "Execute",
+				Cancel = "Skip",
+			})
+
+			if Execute then
+				local Ok, Chunk = pcall(function()
+					return loadstring(game:HttpGet(Latest.Url))
+				end)
+
+				if Ok and Chunk then
+					task.spawn(Chunk)
+					return
+				end
+
+				-- nothing of the new version ran, so this one carries on
+				warn("Citadelle: the update could not be loaded, continuing with this version.")
+			end
+		end
 
 		local Accepted = Warning.Ask({
 			Title = "Citadelle is detected",
@@ -30,7 +71,15 @@ for _, Route in Routes do
 			return
 		end
 
-		return Route.Load()(Route)
+		local Loaded = Route.Load()(Route)
+
+		-- the menu exists now, so the status can be shown as a notification
+		local Summary = Updates.Summary(Update)
+		if Summary then
+			require("@core/Base").Notify({ Text = Summary, Icon = "info" })
+		end
+
+		return Loaded
 	end
 end
 
