@@ -318,6 +318,11 @@ end
 local FrameConnection
 local sweepHover
 local LoopTime, LoopFrames = 0, 0 -- time spent in the frame loop, read by Blossom.Stats
+-- Frame times split by what the user is doing, so a drop can be pinned on Blossom's dragging or on
+-- something else that runs while the left button is held. Each entry: { frame time, Blossom time, frames }.
+local FrameSplit = { Idle = { 0, 0, 0 }, Held = { 0, 0, 0 }, Drag = { 0, 0, 0 } }
+-- How many drags are running (window, section, slider, picker...). Read with Window:IsDragging().
+local DragDepth = 0
 local JobBuffer = {}
 local function ensureLoop()
 	if FrameConnection then return end
@@ -332,8 +337,18 @@ local function ensureLoop()
 			if Jobs[job] then job(dt) end
 		end
 		sweepHover()
-		LoopTime += os.clock() - started
+		local spent = os.clock() - started
+		LoopTime += spent
 		LoopFrames += 1
+		local bucket = FrameSplit.Idle
+		if DragDepth > 0 then
+			bucket = FrameSplit.Drag
+		elseif select(2, pcall(UserInputService.IsMouseButtonPressed, UserInputService, Enum.UserInputType.MouseButton1)) == true then
+			bucket = FrameSplit.Held
+		end
+		bucket[1] += dt
+		bucket[2] += spent
+		bucket[3] += 1
 	end)
 end
 
@@ -782,6 +797,9 @@ local Shadows = {
 	PickerKnob = { Blur = 6, Spread = 6, Transparency = 0.5 }, -- colour picker knobs only
 }
 
+-- Every shadow and the object it belongs to, so Window:SetShadows can take them off and put them back.
+local ShadowParents = setmetatable({}, { __mode = "k" })
+
 -- UIShadow is still rolling out, so clients without it simply draw no shadow.
 local ShadowsAvailable = pcall(function() Instance.new("UIShadow"):Destroy() end)
 
@@ -794,6 +812,7 @@ local function addShadow(inst, style)
 	shadow.Transparency = preset.Transparency
 	bind(shadow, "Color", "Shadow")
 	shadow.Parent = inst
+	ShadowParents[shadow] = inst
 	return shadow
 end
 
@@ -834,7 +853,9 @@ end
 
 local function changed(object, ...)
 	fire(object.Callback, ...)
-	-- Cloned: a listener that disconnects itself shouldn't skip the next one.
+	-- Cloned: a listener that disconnects itself shouldn't skip the next one. Inner controls that are never
+	-- registered (the colour picker's Animations dropdown) have no listeners.
+	if not object.Listeners then return end
 	for _, conn in table.clone(object.Listeners) do fire(conn.Fn, ...) end
 end
 
@@ -880,6 +901,7 @@ end
 
 -- Polls once per rendered frame, so dragging costs one update per frame however fast the mouse reports.
 local function beginDrag(onMove, onEnd, onFrame)
+	DragDepth += 1
 	local last
 	local function job(dt)
 		local point = mousePos()
@@ -895,6 +917,7 @@ local function beginDrag(onMove, onEnd, onFrame)
 		if isClick(input) then
 			ended:Disconnect()
 			Jobs[job] = nil
+			DragDepth = math.max(0, DragDepth - 1)
 			local point = mousePos()
 			if onMove and point ~= last then onMove(point) end
 			if onEnd then onEnd(point) end
@@ -1074,11 +1097,10 @@ local function newGroupFader(host, content, margin)
 		group.Visible = true
 	end
 
-	-- Held: the content stays in the group after a fade ends (see Hold). Fading: a fade is running.
-	local holding, fading = false, false
+	local fading = false
 
 	local function leave()
-		if holding or fading then return end
+		if fading then return end
 		if content.Parent ~= host then move(host) end
 		content.Position, content.Size = restPosition, restSize
 		group.Visible = false
@@ -1109,24 +1131,6 @@ local function newGroupFader(host, content, margin)
 			end,
 		})
 	end
-
-	-- Keeps the content in the group while the window is dragged. Moving a parent makes Roblox
-	-- rebuild every corner, stroke, gradient and label beneath it each frame; a CanvasGroup whose
-	-- content doesn't change is drawn once and then moved as a single image.
-	function fader:Hold()
-		if holding then return end
-		holding = true
-		if not fading then snap(group, "GroupTransparency", 0) end
-		enter()
-	end
-
-	function fader:Release()
-		if not holding then return end
-		holding = false
-		leave()
-	end
-
-	function fader:IsHeld() return holding end
 
 	return fader
 end
@@ -1555,8 +1559,9 @@ local function addInlineControls(section, item, options, name)
 	if options.Color then
 		color = attachColor(section, item, { Default = options.Color, Alpha = options.ColorAlpha, Callback = options.ColorCallback })
 	end
+	-- Keybind = false gives an empty keybind box, for a key the user picks
 	if options.Keybind ~= nil then
-		keybind = attachKeybind(section, item, { Key = options.Keybind, Mode = options.KeybindMode, Name = options.KeybindName or name })
+		keybind = attachKeybind(section, item, { Key = options.Keybind or nil, Mode = options.KeybindMode, Name = options.KeybindName or name })
 	end
 	return keybind, color
 end
@@ -1581,7 +1586,8 @@ local function register(section, object, options, item)
 	return flag
 end
 
--- Description = "...": a smaller line under the element's name. It wraps when it's long and the
+-- Description = "...": a smaller line under the element (toggles, labels, keybinds, colour pickers, sliders, range
+-- sliders, numbers, dropdowns and segmented bars). It wraps when it's long and the
 -- element grows to fit, measured from its own TextBounds like a paragraph. Not a search result.
 local DESC_SIZE, DESC_GAP = 11, 3
 
@@ -1956,6 +1962,7 @@ function Section:Slider(options)
 
 	table.insert(self.Window.ResizeJobs, function() render(false) end)
 	slider:Set(options.Default or minimum, true, false)
+	addDescription(self, item, slider, options.Description)
 	register(self, slider, options, item)
 	return slider
 end
@@ -2041,6 +2048,7 @@ function Section:RangeSlider(options)
 
 	table.insert(self.Window.ResizeJobs, function() render(false) end)
 	range:Set(range.Value, true, false)
+	addDescription(self, item, range, options.Description)
 	register(self, range, options, item)
 	return range
 end
@@ -2141,6 +2149,7 @@ function Section:Number(options)
 	end)
 
 	number:Set(options.Default or 0, true)
+	addDescription(self, item, number, options.Description)
 	register(self, number, options, item)
 	return number
 end
@@ -2369,6 +2378,7 @@ function Section:Dropdown(options)
 	options.Y = Metrics.DropdownH - Metrics.InputH
 	local dropdown = buildDropdown(self.Window, item.Frame, options)
 	dropdown.Item = item
+	addDescription(self, item, dropdown, options.Description)
 	register(self, dropdown, options, item)
 	return dropdown
 end
@@ -2897,6 +2907,7 @@ function Section:Segmented(options)
 
 	render(false)
 	table.insert(win.ResizeJobs, function() render(false) end)
+	addDescription(self, item, object, options.Description)
 	register(self, object, options, item)
 	return object
 end
@@ -2966,6 +2977,8 @@ end
 -- selected player. Whitelist and Target (or any name in Actions) toggle a tag on that player, shown on
 -- their row; names in Momentary (Spectate) only fire the callback. Tags are kept by UserId, so they
 -- survive a player leaving and rejoining, and they save in configs as { [UserId] = { Tag = true } }.
+-- Filter(player) -> boolean limits which players are listed (call :Refresh() when its answer changes), Empty is the
+-- text shown when the list has nobody in it, and Actions = {} leaves out the buttons for a list that only displays.
 local PlayerTagStyles = {
 	Whitelist = { Text = "Whitelisted", Color = Color3.fromRGB(96, 200, 120) },
 	Target = { Text = "Target", Color = Color3.fromRGB(230, 88, 88) },
@@ -3023,7 +3036,16 @@ function Section:PlayerList(options)
 		Bg = "Inline", Position = Offset(1, searchH + 1), Size = Dim2(1, -2, 0, listH - 2), Radius = Metrics.Radius, Border = "Outline",
 		ScrollBarThickness = 0, CanvasSize = Offset(0, 0),
 	}, item.Frame)
-	local emptyText = label(frame, { Fg = "InactiveText", Text = "No players", TextSize = 13, X = 10, Y = 2, RowH = Metrics.ListRowH, Right = 8 })
+	local emptyText = label(frame, { Fg = "InactiveText", Text = options.Empty or "No players", TextSize = 13, X = 10, Y = 2, RowH = Metrics.ListRowH, Right = 8 })
+
+	-- The list scrolls itself with the wheel. The column behind it is scrolled by the window's own wheel handler, so
+	-- without this both moved at once. While the pointer is over a list that has more rows than fit, the list has the
+	-- wheel and the column stays put; a list that fits scrolls nothing, so the wheel goes to the column as usual.
+	win.WheelTargets = win.WheelTargets or {}
+	table.insert(win.WheelTargets, function(point)
+		if not item.Visible or self.Collapsed == true or self.Tab ~= win.CurrentTab or not inside(frame, point) then return false end
+		return frame.AbsoluteCanvasSize.Y > frame.AbsoluteWindowSize.Y + 1
+	end)
 
 	local function tagsOf(player)
 		return object.Tags[player.UserId]
@@ -3161,7 +3183,7 @@ function Section:PlayerList(options)
 		end
 		frame.CanvasSize = Offset(0, y + 2)
 		emptyText.Visible = count == 0
-		setText(emptyText, #ordered > 0 and "No matches" or "No players")
+		setText(emptyText, #ordered > 0 and "No matches" or (options.Empty or "No players"))
 	end
 
 	local function buildRow(player)
@@ -3200,7 +3222,8 @@ function Section:PlayerList(options)
 	local function sync(leaving, force)
 		local present = {}
 		for _, player in Players:GetPlayers() do
-			if player ~= leaving and not (options.ExcludeLocal ~= false and player == localPlayer) then present[player] = true end
+			if player ~= leaving and not (options.ExcludeLocal ~= false and player == localPlayer)
+				and (options.Filter == nil or options.Filter(player)) then present[player] = true end
 		end
 		for player, row in rows do
 			if force or not present[player] then
@@ -4545,42 +4568,29 @@ function Window:_buildResize()
 	handle("ResizeCorner", Dim2(1, 3, 1, 3), Offset(18, 18), Vec2(1, 1), 1, 1)
 end
 
--- Runs fn once nothing is animating target's prop any more.
-local function whenSettled(target, prop, fn)
-	local function job()
-		local map = Tracks[target]
-		if map and map[prop] then return end
-		Jobs[job] = nil
-		fn()
-	end
-	Jobs[job] = true
+function Window:IsDragging()
+	return DragDepth > 0
 end
 
--- hooks.Start runs when the pointer first moves, hooks.Stop once the drag has ended and the target
--- has come to rest (it follows the pointer on a spring, so it settles a moment after release).
-function Window:_makeDraggable(handle, target, allowed, hooks)
-	local drags = 0
+-- Turns the window and popup shadows off or on. UIShadow is new, and its blur can cost a lot to draw
+-- on some machines; this is also a quick way to see whether it's behind a frame-rate drop.
+function Window:SetShadows(enabled)
+	self.ShadowsOff = not enabled
+	for shadow, parent in ShadowParents do
+		shadow.Parent = enabled and parent or nil
+	end
+end
+
+function Window:_makeDraggable(handle, target, allowed)
 	handle.InputBegan:Connect(function(input)
 		if not isClick(input) then return end
 		local start, origin = mousePos(), target.Position
 		if allowed and not allowed(start) then return end
-		drags += 1
-		local id, started = drags, false
 		beginDrag(function(point)
 			local delta = point - start
 			if delta.Magnitude < 1 and not self.Moved[target] then return end
 			self.Moved[target] = true
-			if hooks and not started then
-				started = true
-				hooks.Start()
-			end
 			animate(target, "Position", self:_clamped(target, origin.X.Offset + delta.X, origin.Y.Offset + delta.Y), "Follow")
-		end, function()
-			if not (hooks and started) then return end
-			whenSettled(target, "Position", function()
-				-- A new drag that began before this one settled stops it instead.
-				if drags == id then hooks.Stop() end
-			end)
 		end)
 	end)
 end
@@ -5194,6 +5204,14 @@ function Window:SetLogo(logo, tint)
 		spot.Icon = makeLogo(self, spot.Parent, spot.Size, spot.Position)
 		old.Root:Destroy()
 	end
+end
+
+-- Whether an open menu frees the cursor. Off, the mouse stays as the game has it: locked to the
+-- centre in first person or shift lock, so the menu can only be clicked from third person.
+function Window:SetUnlockMouse(enabled)
+	self.UnlockMouse = enabled == true
+	self.ModalButton.Modal = self.UnlockMouse
+	if self.UnlockMouseToggle then self.UnlockMouseToggle:Set(self.UnlockMouse, true) end
 end
 
 function Window:Toggle()
@@ -6163,6 +6181,11 @@ function Window:BuildSettings(tab)
 	menuBind.OnKeyChanged = function() self.MenuKey = menuBind.Key end
 	menu:Toggle({ Name = "Watermark", Default = true, NoSave = true, Callback = function(value) self.Watermark.Visible = value end })
 	menu:Toggle({ Name = "Hotkey List", Default = true, NoSave = true, Callback = function(value) self.Hotkeys.Visible = value end })
+	self.UnlockMouseToggle = menu:Toggle({
+		Name = "Unlock Mouse", Default = self.UnlockMouse, NoSave = true,
+		Tooltip = "Frees the cursor while the menu is open, even in first person.",
+		Callback = function(value) self:SetUnlockMouse(value) end,
+	})
 	menu:Dropdown({ Name = "Font", Options = FontOrder, Default = "Inter", NoSave = true, Callback = function(value) self:SetFont(value) end })
 	menu:Dropdown({ Name = "Text Weight", Options = WeightOrder, Default = BodyWeight.Name, NoSave = true, Callback = function(value) self:SetTextWeight(value) end })
 
@@ -6190,6 +6213,10 @@ function Window:_buildWatermark(options)
 	local second, secondSep = text(options.Build or "release", 12, Enum.FontWeight.SemiBold), sep()
 	local userIcon = makeIcon(frame, "user", 13, "Text", "Background")
 	local third = text(("%s (@%s)"):format(player.DisplayName, player.Name), 11, Enum.FontWeight.SemiBold)
+	-- A last segment for live numbers (frame rate, ping), empty and hidden until Window:SetWatermarkStats gives it text.
+	local fourthSep = sep()
+	local fourth = text("", 11, Enum.FontWeight.SemiBold)
+	fourthSep.Visible, fourth.Visible = false, false
 	local function layout()
 		local x = 31
 		for _, entry in { { first, firstSep }, { second, secondSep } } do
@@ -6203,15 +6230,32 @@ function Window:_buildWatermark(options)
 		x += 20
 		local width = math.ceil(third.TextBounds.X)
 		third.Position = Offset(x, third.Position.Y.Offset)
-		frame.Size = Offset(x + width + Metrics.Pad, 28)
+		x += width
+		local hasStats = fourth.Text ~= ""
+		fourthSep.Visible, fourth.Visible = hasStats, hasStats
+		if hasStats then
+			fourthSep.Position = Offset(x + 8, 7)
+			fourth.Position = Offset(x + 17, fourth.Position.Y.Offset)
+			x += 17 + math.ceil(fourth.TextBounds.X)
+		end
+		frame.Size = Offset(x + Metrics.Pad, 28)
 		self:_placeOverlays()
 	end
-	for _, entry in { first, second, third } do
+	for _, entry in { first, second, third, fourth } do
 		entry:GetPropertyChangedSignal("TextBounds"):Connect(layout)
 	end
 	self.Watermark = frame
 	self.WatermarkLayout = layout
+	self.WatermarkStats = fourth
 	self:_makeDraggable(frame, frame)
+end
+
+-- Live numbers shown at the end of the watermark, like "144 fps | 38 ms". An empty string takes the segment away.
+function Window:SetWatermarkStats(value)
+	local label = self.WatermarkStats
+	if not label or label.Text == (value or "") then return end
+	label.Text = value or ""
+	self.WatermarkLayout()
 end
 
 function Window:_buildHotkeys()
@@ -6239,6 +6283,7 @@ function Window:_placeOverlays()
 end
 
 function Window:Destroy()
+	DragDepth = 0
 	for _, plugin in self.Plugins or {} do
 		if plugin.Loaded then
 			plugin.Loaded = false
@@ -6278,6 +6323,14 @@ function Blossom.Stats(win)
 		LoopMs = LoopFrames > 0 and LoopTime / LoopFrames * 1000 or 0,
 	}
 	LoopTime, LoopFrames = 0, 0
+	-- Fps and Blossom's own ms per frame: idle, left button held outside any Blossom drag, dragging.
+	for name, bucket in FrameSplit do
+		if bucket[3] > 0 then
+			stats[name .. "Fps"] = math.floor(bucket[3] / bucket[1] + 0.5)
+			stats[name .. "BlossomMs"] = bucket[2] / bucket[3] * 1000
+		end
+		bucket[1], bucket[2], bucket[3] = 0, 0, 0
+	end
 	if win then
 		stats.ResizeJobs, stats.Index, stats.Dependents = #win.ResizeJobs, #win.Index, #win.Dependents
 		stats.Connections = #win.Connections
@@ -6300,12 +6353,19 @@ function Blossom.Profile(win, every)
 			task.wait(every or 5)
 			local stats, parts = Blossom.Stats(win), {}
 			for key, value in stats do
-				table.insert(parts, ("%s=%s"):format(key, key == "LoopMs" and ("%.3f"):format(value) or tostring(value)))
+				local text = (key == "LoopMs" or string.find(key, "BlossomMs", 1, true)) and ("%.3f"):format(value) or tostring(value)
+				table.insert(parts, ("%s=%s"):format(key, text))
 			end
 			table.sort(parts)
 			print("[Blossom] " .. table.concat(parts, " "))
 		end
 	end)
+end
+
+-- True while any Blossom drag is running: the window, a section, a slider, the colour picker.
+-- Scripts that act while the left mouse button is held can skip their work then.
+function Blossom.IsDragging()
+	return DragDepth > 0
 end
 
 local LastWindow
@@ -6358,7 +6418,9 @@ function Blossom.new(options)
 	win.Root = root
 	win.Fader = newGroupFader(holder, root, 24)
 	-- A Modal button frees the cursor from first-person camera lock while the menu is open.
-	win.ModalButton = new("TextButton", { Modal = true, Size = Offset(1, 1) }, holder)
+	-- UnlockMouse = false leaves the cursor as the game has it (locked in first person).
+	win.UnlockMouse = options.UnlockMouse ~= false
+	win.ModalButton = new("TextButton", { Modal = win.UnlockMouse, Size = Offset(1, 1) }, holder)
 
 	local sidebar = new("Frame", { Size = Dim2(0, Metrics.SidebarW, 1, 0) }, root)
 	win.Sidebar = sidebar
@@ -6404,10 +6466,7 @@ function Blossom.new(options)
 	win.WatermarkLayout()
 	table.insert(win.Connections, screen:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() win:_placeOverlays() end))
 
-	win:_makeDraggable(root, holder, function(point) return not win:_overControl(point) end, {
-		Start = function() win.Fader:Hold() end,
-		Stop = function() win.Fader:Release() end,
-	})
+	win:_makeDraggable(root, holder, function(point) return not win:_overControl(point) end)
 
 	table.insert(win.Connections, UserInputService.InputBegan:Connect(function(input, processed)
 		if isClick(input) then

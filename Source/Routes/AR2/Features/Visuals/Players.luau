@@ -477,6 +477,43 @@ return function(self)
 		end
 	end
 
+	-- Real health, as a share of full. The server keeps each player's health in AR2's own stat, not in the Humanoid, so
+	-- Humanoid.Health stays at full. The only health it sends this client is that of your squad, in "Squad Data Update":
+	-- PlayerList keeps it in a table ({ [UserId] = { Character, Health = { Health, Bonus, ... }, Dead } }) that is the
+	-- only upvalue of PlayerList.IsSquadCharacter. Anyone else is estimated from the damage you dealt them.
+	local function GetHealth(Entry, Model)
+		local PlayerList = Game.Interface.PlayerList
+		local Read = PlayerList and PlayerList.IsSquadCharacter
+		local Ok, Squad = false, nil
+		if typeof(Read) == "function" then
+			Ok, Squad = pcall(debug.getupvalue, Read, 1)
+		end
+
+		if Ok and type(Squad) == "table" then
+			for _, Member in Squad do
+				if type(Member) == "table" and Member.Character == Model and type(Member.Health) == "table" then
+					local Health = Member.Health[1]
+					if type(Health) == "number" then
+						return math.clamp(Health / 100, 0, 1)
+					end
+				end
+			end
+		end
+
+		-- in case the server ever moves a Humanoid: only trusted once it is not full, as a full one says nothing
+		local Humanoid = Entry.Humanoid
+		if Humanoid and Humanoid.Parent and Humanoid.MaxHealth > 0 and Humanoid.Health < Humanoid.MaxHealth then
+			return math.clamp(Humanoid.Health / Humanoid.MaxHealth, 0, 1)
+		end
+
+		-- everyone else: full minus the damage your own bullets did (Features/Combat/HitNotify keeps the count)
+		if Entry.Player and Game.EstimateHealth then
+			return Game.EstimateHealth(Entry.Player)
+		end
+
+		return nil
+	end
+
 	-- a bar on the left of the box, filled from the bottom, green when full and red when empty
 	local function DrawHealth(Left, Top, Bottom, Fraction)
 		local Height = Bottom - Top
@@ -709,10 +746,12 @@ return function(self)
 			end
 		end
 
-		if Settings.Health and not Dead and Entry.Humanoid and Entry.Humanoid.Parent then
-			local Humanoid = Entry.Humanoid
-			local Fraction = if Humanoid.MaxHealth > 0 then math.clamp(Humanoid.Health / Humanoid.MaxHealth, 0, 1) else 0
-			DrawHealth(Left, Top, Bottom, Fraction)
+		if Settings.Health and not Dead then
+			-- no bar at all when the health is not known, rather than a full one that never moves
+			local Fraction = GetHealth(Entry, Model)
+			if Fraction then
+				DrawHealth(Left, Top, Bottom, Fraction)
+			end
 		end
 
 		local TextSize = Settings.TextSize
@@ -790,9 +829,11 @@ return function(self)
 		Settings.BoxStyle = States["Visuals/Players/BoxStyle"].Value
 		Settings.Names = States["Visuals/Players/Names"].Value
 		Settings.NameColor, Settings.NameOpacity = ToggleColor("Visuals/Players/Names")
-		Settings.Health = States["Visuals/Players/Health"].Value
-		Settings.Distance = States["Visuals/Players/Distance"].Value
-		Settings.Item = States["Visuals/Players/Item"].Value
+		-- the Info chips: { Distance = true, ["Held Item"] = true, ["Health Bar"] = true }
+		local Info = States["Visuals/Players/Info"].Value or {}
+		Settings.Health = Info["Health Bar"] == true
+		Settings.Distance = Info.Distance == true
+		Settings.Item = Info["Held Item"] == true
 		Settings.Skeleton = States["Visuals/Players/Skeleton"].Value
 		Settings.SkeletonColor, Settings.SkeletonOpacity = ToggleColor("Visuals/Players/Skeleton")
 		Settings.Arrows = States["Visuals/Players/Arrows"].Value

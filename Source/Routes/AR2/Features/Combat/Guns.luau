@@ -1,5 +1,7 @@
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
 local Base = require("@core/Base")
 local Tracker = require("@core/Tracker")
 local Game = require("@routes/AR2/Game")
@@ -76,6 +78,68 @@ return function(self)
 			end
 		end
 	end)
+
+	--@ keep firing through a reload
+	-- Classes/Characters.lua ends a held trigger when a reload starts: reloadAttempt runs the UseItem action with false,
+	-- which sets UseItemInput to false, and an automatic gun's firing loop (Firearm OnUse) simply returns when the
+	-- magazine runs dry. Nothing starts it again after the reload, so the trigger has to be let go of and pressed anew.
+	-- Here the real trigger is read from the keybind the game uses for UseItem. When it is held, the gun is automatic and
+	-- it has been firing since it went down, but the game's firing loop is no longer running (UsingItem is false), the
+	-- same action a press runs is started again, once the reload is over and there is something to shoot. Letting go of
+	-- the trigger stops it, as always.
+	local Keybinds = Game.Configs.Keybinds
+	local Fired = false -- the trigger has been down and firing since it last went down
+	local LastPress = 0
+
+	local function TriggerHeld()
+		local Bind = Keybinds.Character and Keybinds.Character.UseItem
+		local Key = Bind and Bind.Key
+
+		if not Key or UserInputService:GetFocusedTextBox() ~= nil or GuiService.MenuIsOpen then
+			return false
+		end
+
+		if Key.EnumType == Enum.KeyCode then
+			return UserInputService:IsKeyDown(Key)
+		elseif Key.EnumType == Enum.UserInputType then
+			return UserInputService:IsMouseButtonPressed(Key)
+		end
+
+		return false
+	end
+
+	Tracker.Connection(RunService.RenderStepped:Connect(function()
+		local Character, Item = Equipped()
+
+		if not States["Combat/Guns/KeepFiring"].Value or not Item or Item.FireMode ~= "Automatic" or not TriggerHeld() then
+			Fired = false
+			return
+		end
+
+		-- the game's firing loop is running
+		if Character.UsingItem then
+			Fired = true
+			return
+		end
+
+		if not Fired or Item.Reloading or IsEmpty(Item) or os.clock() - LastPress < 0.1 then
+			return
+		end
+
+		local Actions = Character.Actions
+		if Actions and Actions.UseItem then
+			LastPress = os.clock()
+
+			-- what the gun last fired at, a press that fires nothing (something blocks shooting) is not repeated every
+			-- tenth of a second: it runs the whole use-item path each time. The trigger has to go down again.
+			local Before = Item.LastShot
+			pcall(Actions.UseItem, Character, "Begin")
+
+			if Item.LastShot == Before then
+				Fired = false
+			end
+		end
+	end))
 
 	--@ auto fill mags: the same "Fill from box" the inventory menu sends for a magazine
 	-- A magazine is filled when at least Minimum Rounds would go into it. Each magazine is only

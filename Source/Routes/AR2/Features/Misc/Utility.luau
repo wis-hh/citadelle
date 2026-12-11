@@ -1,8 +1,6 @@
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
-local StarterGui = game:GetService("StarterGui")
 local Stats = game:GetService("Stats")
-local TextChatService = game:GetService("TextChatService")
 local VirtualUser = game:GetService("VirtualUser")
 local Base = require("@core/Base")
 local Tracker = require("@core/Tracker")
@@ -11,20 +9,6 @@ local States = Base.Flags
 
 local LocalPlayer = Players.LocalPlayer
 local Notify = Base.Notify
-
--- info text: drawn with Volt's immediate drawing, as the player ESP is
-local Immediate = DrawingImmediate
-local Fonts = (Immediate and Immediate.Fonts) or {}
-local InfoFont = Fonts.Monospace or 3
-local InfoSize = 14
-local CharWidth = InfoSize * 0.6 -- the monospace font is about this wide per character, used to right align
-local Margin = 14
-local TopInset = 64 -- below Roblox's top bar
-local White, Black = Color3.new(1, 1, 1), Color3.new(0, 0, 0)
-
--- mute spam
-local RepeatLimit, RepeatWindow = 3, 30 -- the same message this many times in this many seconds
-local FloodLimit, FloodWindow = 6, 10 -- or this many messages of any kind
 
 local function PlayerName(Player)
 	return if Player.DisplayName ~= Player.Name then `{Player.DisplayName} (@{Player.Name})` else Player.Name
@@ -56,10 +40,195 @@ return function(self)
 		end
 	end))
 
+	--// Staff
+	-- Configs/Staff (the module the game's own player list uses) turns a player into a rank: the role they hold in AR2's
+	-- staff group (Contractor, Moderator, Senior Moderator, Administrator, Chief Administrator, Developer), "Tester" for
+	-- the testers group, or nothing. It asks Roblox for the role, which can take a moment, so each player is looked at on
+	-- a thread of its own. Players are looked at when they join and every few seconds after, so a lookup that failed is
+	-- tried again. Ranks is shared with the staff list in Utility (Game.StaffRanks), which shows whoever is in it, and the
+	-- alert is separate from the lookup: switching it on announces staff who were found earlier too.
+	local Ranks, Resolved, Looking, Alerted = {}, {}, {}, {}
+	local Failed = {} -- when a lookup last failed, so a failing one is retried every few seconds and not every pass
+	local RetryAfter = 4
+	Game.StaffRanks = Ranks
+
+	local function Announce()
+		if not States["Misc/Staff/Alert"].Value then
+			return
+		end
+
+		for Player, Rank in Ranks do
+			if not Alerted[Player] then
+				Alerted[Player] = true
+				Notify({ Text = `Staff in the server: {PlayerName(Player)}, {Rank}`, Icon = "user" })
+
+				if States["Misc/Staff/Leave"].Value then
+					LocalPlayer:Kick(`Left because a staff member is here: {PlayerName(Player)}, {Rank}`)
+				end
+			end
+		end
+	end
+
+	local function LookAt(Player)
+		if Player == LocalPlayer or Resolved[Player] or Looking[Player] or os.clock() - (Failed[Player] or -math.huge) < RetryAfter then
+			return
+		end
+
+		Looking[Player] = true
+
+		local Ok, Rank = pcall(Game.Configs.Staff, Player)
+		Looking[Player] = nil
+
+		-- left while the lookup ran, or the lookup failed: a failed one is not final, the next pass tries again
+		if not Ok or not Player.Parent then
+			Failed[Player] = os.clock()
+			return
+		end
+
+		Resolved[Player] = true
+
+		if Rank then
+			Ranks[Player] = Rank
+
+			local List = Game.StaffList
+			if List then
+				List:SetTag(Player, Rank, true, true)
+				List:Refresh()
+			end
+		end
+
+		Announce()
+	end
+
+	-- Run when the alert is switched on: everyone is looked at again, and the staff already found are announced afresh
+	-- (also those announced before it was last switched off), so the alert never depends on the next pass
+	Game.StaffCheck = function()
+		table.clear(Alerted)
+
+		for _, Player in Players:GetPlayers() do
+			task.spawn(LookAt, Player)
+		end
+
+		Announce()
+	end
+	Base.OnCleanup(function()
+		Game.StaffCheck = nil
+	end)
+
+	Tracker.Connection(Players.PlayerAdded:Connect(function(Player)
+		task.spawn(LookAt, Player)
+	end))
+
+	Tracker.Connection(Players.PlayerRemoving:Connect(function(Player)
+		Resolved[Player], Looking[Player], Ranks[Player], Alerted[Player], Failed[Player] = nil, nil, nil, nil, nil
+	end))
+
+	Tracker.NewThread(function()
+		while true do
+			for _, Player in Players:GetPlayers() do
+				task.spawn(LookAt, Player)
+			end
+			Announce()
+			task.wait(1)
+		end
+	end)
+
+	-- The rank on a row is a tag of the list, set once when the player is looked up, and the list can be reset from
+	-- the menu, which clears every tag. Looked-up players are not looked up again, so nothing put the ranks back. This
+	-- puts back any that are missing, four times a second: setting a tag that is already there changes nothing and costs
+	-- nothing, and the list is only redrawn when something was missing.
+	Tracker.NewThread(function()
+		while true do
+			task.wait(0.25)
+
+			local List = Game.StaffList
+			if List then
+				local Missing = false
+
+				for Player, Rank in Ranks do
+					if Player.Parent and List:SetTag(Player, Rank, true, true) then
+						Missing = true
+					end
+				end
+
+				if Missing then
+					List:Refresh()
+				end
+			end
+		end
+	end)
+
+	--// Fast respawn
+	-- Dying has two waits. First the corpse camera (Abstracts/Cameras/Corpse) plays for 10 seconds, then
+	-- Interface/DeathScreen:Start shows the death screen, where the Respawn button ("leave" there) fades to black, tells
+	-- the server "Death Sequence Complete" and runs Classes/Players.playButtonPress, which waits for the world and sends
+	-- "Spawn In Character". The game has a QuickRespawn setting too, but it only skips the cause of death and then opens
+	-- the Home menu, where Play still has to be pressed.
+	-- Here the corpse camera is moved ahead so it ends after Death Camera seconds, and DeathScreen.Start, which the game
+	-- calls through the table at that moment, does the Respawn button's steps itself. Nothing is hooked: the one field
+	-- is replaced and put back.
+	-- Whether the server lets you spawn that early is its call. If no character has arrived after Timeout seconds the
+	-- normal death screen is shown, so a refusal never leaves you on a black screen.
+	local DeathScreen = Game.Interface.DeathScreen
+	local OriginalStart = DeathScreen.Start
+	local Timeout = 12
+
+	local function Respawn(Screen, ...)
+		local Current = Game.Classes.Players.get()
+		local Arguments = table.pack(...)
+
+		-- what the death screen clears when it opens
+		pcall(function() Game.Interface.DamageCorners:Clear() end)
+		pcall(function() Game.Interface.Unlock:ClearQueue() end)
+
+		pcall(function() Game.Interface.Fade:Fade(0, 0.3):Wait() end)
+		pcall(function() Game.Libraries.Network:Fetch("Death Sequence Complete") end)
+
+		task.delay(Timeout, function()
+			if not Current.Character and DeathScreen.Start ~= OriginalStart then
+				Notify("Respawning took too long, here is the death screen.", "info")
+				OriginalStart(Screen, table.unpack(Arguments, 1, Arguments.n))
+			end
+		end)
+
+		Game.Classes.Players.playButtonPress()
+	end
+
+	DeathScreen.Start = function(Screen, ...)
+		if not States["Misc/FastRespawn"].Value then
+			return OriginalStart(Screen, ...)
+		end
+
+		task.spawn(Respawn, Screen, ...)
+	end
+
+	Base.OnCleanup(function()
+		if DeathScreen.Start ~= OriginalStart then
+			DeathScreen.Start = OriginalStart
+		end
+	end)
+
+	-- the corpse camera ends once (now - StartTime) / Length reaches 1, Length being 10 seconds, or 1 with QuickRespawn
+	Tracker.Connection(RunService.Heartbeat:Connect(function()
+		if not States["Misc/FastRespawn"].Value then
+			return
+		end
+
+		local Ok, Camera = pcall(Game.Libraries.Cameras.GetCamera, Game.Libraries.Cameras, "Corpse")
+
+		if Ok and Camera and Camera.Enabled and Camera.StartTime then
+			local Length = Game.Configs.Globals.QuickRespawn and 1 or 10
+			local Latest = os.clock() - Length + States["Misc/FastRespawn/Delay"].Value
+
+			if Camera.StartTime > Latest then
+				Camera.StartTime = Latest
+			end
+		end
+	end))
+
 	--// Frame rate and ping
-	local Frames, Elapsed, FrameRate = 0, 0, 0
-	local Ping = 0
-	local InfoText = nil
+	-- Shown in the menu's watermark, as its last segment.
+	local Frames, Elapsed = 0, 0
 
 	-- Roblox's own round trip to the server, in milliseconds
 	local DataPing = Stats.Network.ServerStatsItem:FindFirstChild("Data Ping")
@@ -69,134 +238,28 @@ return function(self)
 		Elapsed += Delta
 
 		-- counted over half a second so the number is readable
-		if Elapsed >= 0.5 then
-			FrameRate = math.round(Frames / Elapsed)
-			Frames, Elapsed = 0, 0
-
-			local Ok, Value = pcall(function()
-				return if DataPing then DataPing:GetValue() else LocalPlayer:GetNetworkPing() * 2000
-			end)
-			Ping = if Ok then math.round(Value) else 0
+		if Elapsed < 0.5 then
+			return
 		end
+
+		local FrameRate = math.round(Frames / Elapsed)
+		Frames, Elapsed = 0, 0
 
 		local Parts = {}
 		if States["Misc/FrameRate"].Value then
 			table.insert(Parts, `{FrameRate} fps`)
 		end
 		if States["Misc/Ping"].Value then
-			table.insert(Parts, `{Ping} ms`)
-		end
-		InfoText = if #Parts > 0 then table.concat(Parts, "  |  ") else nil
-	end))
-
-	if Immediate then
-		local Paint = Immediate.GetPaint(3):Connect(function()
-			local Text = InfoText
-			local Camera = workspace.CurrentCamera
-			if not Text or not Camera then
-				return
-			end
-
-			local Screen = Camera.ViewportSize
-			local Where = States["Misc/InfoPosition"].Value
-			local Width = #Text * CharWidth
-
-			local Position = if Where == "Top Right" then Vector2.new(Screen.X - Margin - Width, TopInset)
-				elseif Where == "Bottom Left" then Vector2.new(Margin, Screen.Y - Margin - InfoSize)
-				else Vector2.new(Margin, TopInset)
-
-			Immediate.OutlinedText(Position, InfoFont, InfoSize, White, 1, Black, 1, Text, false)
-		end)
-
-		Base.OnCleanup(function()
-			pcall(function()
-				Paint:Disconnect()
+			local Ok, Value = pcall(function()
+				return if DataPing then DataPing:GetValue() else LocalPlayer:GetNetworkPing() * 2000
 			end)
-		end)
-	else
-		warn("[Citadelle] frame rate and ping: this executor has no DrawingImmediate")
-	end
-
-	--// Keep chat open
-	-- Interface/Chat closes the chat window (StarterGui "ChatActive") when you aim, with its "Chat Auto Hide" setting
-	-- on "When aiming", and you can close it yourself. It is opened again whenever the game is showing chat at all:
-	-- the game turns ChatWindowConfiguration off in the main menu and on the death screen, and that is left alone.
-	local ChatWindow = TextChatService:FindFirstChild("ChatWindowConfiguration")
-
-	Tracker.NewThread(function()
-		while true do
-			task.wait(0.25)
-
-			if States["Misc/ChatHistory"].Value and ChatWindow and ChatWindow.Enabled then
-				local Ok, Active = pcall(StarterGui.GetCore, StarterGui, "ChatActive")
-				if Ok and Active == false then
-					pcall(StarterGui.SetCore, StarterGui, "ChatActive", true)
-				end
-			end
+			table.insert(Parts, `{if Ok then math.round(Value) else 0} ms`)
 		end
+
+		Base.Window:SetWatermarkStats(table.concat(Parts, "  |  "))
+	end))
+
+	Base.OnCleanup(function()
+		Base.Window:SetWatermarkStats("")
 	end)
-
-	--// Mute spam and chat notifications
-	-- Chat is TextChatService. Muting goes through the game's own Chat:SetPlayerMuted, the same call as the mute button
-	-- in its player list: the server stops sending you that player's messages, and the player list can unmute them.
-	local Chat = Game.Interface.Chat
-	local History = {}
-
-	local function IsSpam(Player, Text)
-		local Now = os.clock()
-		local Entry = History[Player.UserId]
-		if not Entry then
-			Entry = {}
-			History[Player.UserId] = Entry
-		end
-
-		table.insert(Entry, { Time = Now, Text = string.lower((string.gsub(Text, "%s+", " "))) })
-
-		-- only what is inside the longer window is kept
-		while Entry[1] and Now - Entry[1].Time > math.max(RepeatWindow, FloodWindow) do
-			table.remove(Entry, 1)
-		end
-
-		local Repeats, Recent = 0, 0
-		local Latest = Entry[#Entry].Text
-
-		for _, Message in Entry do
-			if Now - Message.Time <= RepeatWindow and Message.Text == Latest then
-				Repeats += 1
-			end
-			if Now - Message.Time <= FloodWindow then
-				Recent += 1
-			end
-		end
-
-		return Repeats >= RepeatLimit or Recent >= FloodLimit
-	end
-
-	Tracker.Connection(Players.PlayerRemoving:Connect(function(Player)
-		History[Player.UserId] = nil
-	end))
-
-	Tracker.Connection(TextChatService.MessageReceived:Connect(function(Message)
-		local Source = Message.TextSource
-		if not Source or Source.UserId == LocalPlayer.UserId then
-			return
-		end
-
-		local Player = Players:GetPlayerByUserId(Source.UserId)
-		local Text = Message.Text or ""
-
-		if Player and States["Misc/MuteSpam"].Value and IsSpam(Player, Text) then
-			if not Chat:IsPlayerMuted(Player) then
-				Chat:SetPlayerMuted(Player, true)
-				Notify(`Muted {PlayerName(Player)} for spam`, "info")
-			end
-			return
-		end
-
-		if States["Misc/ChatNotify"].Value then
-			local Channel = Message.TextChannel and Message.TextChannel.Name
-			local Name = if Player then Player.Name else Source.Name
-			Notify({ Text = if Channel then `[{Channel}] {Name}: {Text}` else `{Name}: {Text}`, Icon = "info", Duration = 5 })
-		end
-	end))
 end

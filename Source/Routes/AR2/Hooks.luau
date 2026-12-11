@@ -4,11 +4,81 @@ local Ballistics = require("@core/Ballistics")
 local Motion = require("@core/Motion")
 local Tracker = require("@core/Tracker")
 local RunService = game:GetService("RunService")
+local CollectionService = game:GetService("CollectionService")
 local Game = require("./Game")
 local States = Base.Flags
 
 -- every hook on the game's own functions, set up once when the script starts
 return function(self)
+	--// Detection guard
+	-- Libraries/Telemetry.lua is the game's tamper check. At load it fingerprints every function of Network, Packets,
+	-- Bullets, Raycasting, Cameras, CombatSync and Telemetry (fingerprint = debug.info source:line:name:args), then every
+	-- few seconds it re-fingerprints them and compares. Three of the functions we hook are watched: Bullets.Fire,
+	-- Raycasting.CastWithWhiteList and Packets.Encode. The executor's hookfunction patches a closure in place, so the
+	-- table entry still points to the same object (the owner/frozen checks pass), but debug.info on it now reports our
+	-- hook, so each of those fingerprints changes once we hook it.
+	-- The game turns a changed fingerprint into two things the server sees:
+	--   1. a "note": Packets:Note(code) records a code (10 = fingerprint changed, 13 = a foreign script called
+	--      Encode, 14 = owner/frozen mismatch, 12 = config changed, 15 = executor env, 1/2/3 = movers/speed, 11 = the
+	--      note list itself changed). Every note path in the game funnels through Packets:Note. The codes are not sent
+	--      as their own packet: each state report folds one note from the list into its checksum, cycling through, and
+	--      the server reads them back out. The list starts with just the canary (16), the "I am a clean client" code.
+	--   2. the Digest: Telemetry:Digest() hashes all the live fingerprints together, and it is sent raw in every state
+	--      report, so the server can compare it against the one value a clean build of this version produces.
+	-- So the guard is two hooks, installed before any other, plus a wipe of anything recorded before we loaded:
+	--   * Packets.Note is made a no-op. The list stays exactly {16}, so the server only ever reads the canary and never
+	--     a tamper code, no matter what we hook afterwards. This also covers note 13 from our own Encode hook.
+	--   * Telemetry.Digest is pinned to the clean value captured here, before a single watched function is hooked, so
+	--     every report carries the digest a clean client of this build sends.
+	-- Hooking Note and Digest changes their own fingerprints too, but Note drops the resulting note and Digest ignores
+	-- live fingerprints, so the guard covers itself. Nothing here helps if a feature spawns a real BodyMover or changes
+	-- walk speed: the mover check sends its own "Character Movestate Sync" packet as well, outside the note channel. Our
+	-- movement features set velocities instead, so they never trip it. The clean digest also assumes this client was
+	-- honest when the script loaded; we wait for the first spawn, well after the game's own load, so it should be.
+	do
+		local Packets = Game.Libraries.Packets
+		local Telemetry = Game.Libraries.Telemetry
+
+		-- captured clean: no watched function has been hooked yet at this point in the file
+		local CleanDigest = 0
+		pcall(function()
+			CleanDigest = Telemetry:Digest()
+		end)
+
+		-- wipe any code recorded before we loaded (e.g. an executor env note), back to just the canary. tbl3 (the code
+		-- list) and num1 (its running checksum) are upvalues of Note, shared with Encode; read them before hooking Note,
+		-- since hooking swaps which upvalues Packets.Note exposes.
+		pcall(function()
+			local Canary = Packets.CanaryCode or 16
+
+			for Index, Value in debug.getupvalues(Packets.Note) do
+				if type(Value) == "table" then
+					local OnlyNumbers = #Value > 0
+					for _, Item in Value do
+						if type(Item) ~= "number" then
+							OnlyNumbers = false
+							break
+						end
+					end
+
+					-- the code list is the number list that holds the canary; the other table is a string ignore list
+					if OnlyNumbers and table.find(Value, Canary) then
+						table.clear(Value)
+						table.insert(Value, Canary)
+					end
+				elseif type(Value) == "number" then
+					-- num1 is Note's only number upvalue: noteCheckOf({16}) == 16 * 7 + 1
+					debug.setupvalue(Packets.Note, Index, Canary * 7 + 1)
+				end
+			end
+		end)
+
+		Hooks.new(Packets.Note, function() end)
+		Hooks.new(Telemetry.Digest, function()
+			return CleanDigest
+		end)
+	end
+
 	local Bullets = Game.Libraries.Bullets
 
 	--// No spread
@@ -35,6 +105,250 @@ return function(self)
 		end).Reference
 	else
 		warn("[Citadelle] no spread: could not find getSpredAngle in Bullets.Fire")
+	end
+
+	--// Instant hit
+	-- castLocalBullet (a local of Bullets.Fire) moves the bullet in steps of 1/60s of flight. Each frame it waits on
+	-- RunService.Heartbeat:Wait() and then runs as many steps as the frame was long. Its own copy of RunService is
+	-- swapped for a stand-in whose Heartbeat:Wait() still waits one real frame, then says InstantSlice seconds went by:
+	-- the bullet runs that many steps in a frame (24 at 0.4) instead of one, with the same drop, the same raycasts and
+	-- the same hit packet as normal. Anything within a few hundred studs still lands on the next frame. A whole minute
+	-- at once was tried first and made every shot that missed run its entire 3000 studs, hundreds of steps, in one
+	-- frame: a hitch for each shot. The wait of one frame keeps the order the server expects: Bullets.Fire sends "Bullet Fired"
+	-- right after starting the bullet, so the hit cannot go out before it.
+	-- This is set up before the Fire hook, for the same reason as no spread.
+	local InstantHit = false
+	local InstantSlice = 0.4 -- seconds of flight run per frame
+	do
+		local CastIndex = Hooks.FetchUpvalue(Bullets.Fire, "castLocalBullet") or 6
+		local CastLocalBullet = debug.getupvalue(Bullets.Fire, CastIndex)
+		local ServiceIndex
+
+		if typeof(CastLocalBullet) == "function" then
+			for Index, Value in debug.getupvalues(CastLocalBullet) do
+				if rawequal(Value, RunService) then
+					ServiceIndex = Index
+					break
+				end
+			end
+		end
+
+		if ServiceIndex then
+			local Heartbeat = RunService.Heartbeat
+			local StandIn = setmetatable({
+				Heartbeat = {
+					Wait = function()
+						local Delta = Heartbeat:Wait()
+						-- read when the bullet's frame ends, so turning it off mid-flight lets that bullet finish normally
+						return if States["Combat/Guns/InstantHit"].Value then math.max(Delta, InstantSlice) else Delta
+					end,
+				},
+			}, {
+				__index = function(_, Key)
+					return RunService[Key]
+				end,
+			})
+
+			debug.setupvalue(CastLocalBullet, ServiceIndex, StandIn)
+			Base.OnCleanup(function()
+				pcall(debug.setupvalue, CastLocalBullet, ServiceIndex, RunService)
+			end)
+			InstantHit = true
+		else
+			warn("[Citadelle] instant hit: could not find castLocalBullet's RunService in Bullets.Fire")
+		end
+	end
+
+	--// Wallbang
+	-- The game's bullet cast (Raycasting.BulletCastLight) passes through every part tagged "Bullets Penetrate", which
+	-- is how bullets go through glass and foliage. Before a shot, its path is traced the way castLocalBullet moves it
+	-- (1/60s steps, with drop). When that path reaches a player or zombie, every wall on the way gets the tag until the
+	-- bullet has landed, so the game's own cast flies through them and sends its normal hit. A path that reaches nobody
+	-- tags nothing, so missed shots still hit walls. Tags added here are not sent to the server. Terrain is never tagged:
+	-- the game would then skip all of the terrain for that bullet.
+	local Raycasting = Game.Libraries.Raycasting
+	local PenetrateTag = "Bullets Penetrate"
+	local TagCount = {}
+
+	local function Release(Parts)
+		for _, Part in Parts do
+			TagCount[Part] -= 1
+
+			if TagCount[Part] <= 0 then
+				TagCount[Part] = nil
+				pcall(CollectionService.RemoveTag, CollectionService, Part, PenetrateTag)
+			end
+		end
+	end
+
+	Base.OnCleanup(function()
+		for Part in TagCount do
+			pcall(CollectionService.RemoveTag, CollectionService, Part, PenetrateTag)
+		end
+		table.clear(TagCount)
+	end)
+
+	-- Tracing the path costs a raycast for every 1/60s of flight, up to the end of the range, so it is only done when a
+	-- player or zombie is actually near the path, and only as far as the farthest of them. Where the bullet is at time T
+	-- is the same as in castLocalBullet: Origin + Velocity * T + Gravity * T^2. For each body the time is found where the
+	-- path comes closest (a few rounds of homing in, since the path is a curve), and it counts when it passes within
+	-- Reach studs of the root part. Returns that time for the farthest one, or nil when nobody is near.
+	local Reach = 8
+	local Folders = { "Characters", "Zombies" }
+
+	local function FarthestTarget(Class, Origin, Velocity, Gravity)
+		local Farthest
+		local Speed2 = Velocity:Dot(Velocity)
+
+		for _, Name in Folders do
+			local Folder = workspace:FindFirstChild(Name)
+
+			if Folder then
+				for _, Model in Folder:GetChildren() do
+					local Root = Model ~= Class.Instance and Model:FindFirstChild("HumanoidRootPart")
+
+					if Root then
+						local Position = Root.Position
+						local Time = math.max((Position - Origin):Dot(Velocity) / Speed2, 0)
+
+						for _ = 1, 3 do
+							local Tangent = Velocity + 2 * Gravity * Time
+							local Here = Origin + Velocity * Time + Gravity * Time ^ 2
+							Time = math.max(Time + (Position - Here):Dot(Tangent) / math.max(Tangent:Dot(Tangent), 1), 0)
+						end
+
+						local Here = Origin + Velocity * Time + Gravity * Time ^ 2
+						if (Position - Here).Magnitude < Reach and (not Farthest or Time > Farthest) then
+							Farthest = Time
+						end
+					end
+				end
+			end
+		end
+
+		return Farthest
+	end
+
+	local function Wallbang(Class, Gun, Origin, Direction)
+		local Globals = Game.Configs.Globals
+		local Velocity = Direction.Unit * Gun.FireConfig.MuzzleVelocity * Globals.MuzzleVelocityMod
+		local Gravity = Vector3.new(0, Globals.ProjectileGravity, 0)
+		local MaxDistance = Globals.ShotMaxDistance or 3000
+		local MaxWalls = States["Combat/Guns/Wallbang/Max"].Value
+
+		local Near = FarthestTarget(Class, Origin, Velocity, Gravity)
+		if not Near then
+			return
+		end
+
+		-- a little past the last body, the range at most
+		local LastTime = math.min(Near + 0.25, MaxDistance / math.max(Velocity.Magnitude, 1))
+
+		local Params = RaycastParams.new()
+		Params.FilterType = Enum.RaycastFilterType.Exclude
+		Params.FilterDescendantsInstances = { Class.Instance, workspace:FindFirstChild("Effects") }
+		if typeof(Class.Vehicle) == "Instance" then
+			Params:AddToFilter(Class.Vehicle)
+		end
+
+		local Walls = {}
+		local Reached = false
+		local From, Time = Origin, 0
+
+		while not Reached and Time < LastTime do
+			Time += 1 / 60
+			local To = Origin + Velocity * Time + Gravity * Time ^ 2
+
+			-- every part on this step, nearest first, until a character or something that cannot be shot through
+			for _ = 1, 32 do
+				local Result = workspace:Raycast(From, To - From, Params)
+				if not Result then
+					break
+				end
+
+				local Part = Result.Instance
+
+				if Raycasting:IsHitCharacter(Part) or Raycasting:IsHitZombie(Part) then
+					Reached = true
+					break
+				end
+
+				if Part == workspace.Terrain then
+					return
+				end
+
+				-- parts the bullet already passes through are left as they are
+				if not Raycasting.bulletCastLightFilter(Part, true) then
+					if #Walls >= MaxWalls then
+						return
+					end
+					table.insert(Walls, Part)
+				end
+
+				Params:AddToFilter(Part)
+			end
+
+			From = To
+		end
+
+		if not Reached or #Walls == 0 then
+			return
+		end
+
+		for _, Part in Walls do
+			TagCount[Part] = (TagCount[Part] or 0) + 1
+			if TagCount[Part] == 1 then
+				CollectionService:AddTag(Part, PenetrateTag)
+			end
+		end
+
+		-- the bullet lands after its flight time, or on the next frame with instant hit
+		task.delay(Time + 0.5, Release, Walls)
+	end
+
+	--// Shooting from a vehicle
+	-- The bullet cast skips only your own character, so a gun used from a seat hits the vehicle you sit in. For each
+	-- shot fired from a seat, the vehicle's parts get the same "Bullets Penetrate" tag until the bullet can no longer be
+	-- in flight, so it leaves from the real muzzle and passes through your own vehicle. The shot's origin is left alone:
+	-- it is sent to the server in "Bullet Fired", and one moved outside the car would no longer match your gun.
+	local VehicleFor, VehicleAt, VehicleParts = nil, 0, {}
+
+	local function PassThroughVehicle(Class, Gun)
+		local Vehicle = Class.Vehicle
+		if typeof(Vehicle) ~= "Instance" or not Vehicle.Parent then
+			return
+		end
+
+		-- the list of parts is kept for a few seconds, a vehicle has hundreds and it is asked for on every shot. A new
+		-- table is made each time, never changed, as the delayed release of an earlier shot still holds the old one.
+		if VehicleFor ~= Vehicle or os.clock() - VehicleAt > 5 then
+			local Found = {}
+			for _, Part in Vehicle:GetDescendants() do
+				if Part:IsA("BasePart") and not Raycasting.bulletCastLightFilter(Part, true) then
+					table.insert(Found, Part)
+				end
+			end
+
+			VehicleFor, VehicleAt, VehicleParts = Vehicle, os.clock(), Found
+		end
+
+		local Parts = VehicleParts
+		if #Parts == 0 then
+			return
+		end
+
+		for _, Part in Parts do
+			TagCount[Part] = (TagCount[Part] or 0) + 1
+			if TagCount[Part] == 1 then
+				CollectionService:AddTag(Part, PenetrateTag)
+			end
+		end
+
+		-- the longest a bullet can fly: to the end of its range, capped so a slow projectile does not keep it for long
+		local Globals = Game.Configs.Globals
+		local Speed = Gun.FireConfig.MuzzleVelocity * Globals.MuzzleVelocityMod
+		local Lifetime = math.min((Globals.ShotMaxDistance or 3000) / math.max(Speed, 1), 5) + 0.5
+		task.delay(Lifetime, Release, Parts)
 	end
 
 	--// Prediction
@@ -124,7 +438,9 @@ return function(self)
 		local Speed = Arguments[3].FireConfig.MuzzleVelocity * Globals.MuzzleVelocityMod
 
 		if Predict or Drop then
-			local Lead = if Predict then GetLead(Target, Arguments[1]) else nil
+			-- with instant hit the bullet lands on the next frame, so the target has no time to move
+			local Instant = InstantHit and States["Combat/Guns/InstantHit"].Value
+			local Lead = if Predict and not Instant then GetLead(Target, Arguments[1]) else nil
 			local Gravity = if Drop then Vector3.new(0, Globals.ProjectileGravity, 0) else Vector3.zero
 
 			Direction = Ballistics.Solve(Origin, Goal, Lead, Speed, Gravity) or Direction
@@ -136,8 +452,23 @@ return function(self)
 	do --@ target motion, measured every frame so a target's speed is already known when a shot is fired
 		local Folders = { "Characters", "Zombies" }
 
+		-- Only while something reads it (silent aim, aim assist, grenade aim), and zombies only when they can be targets:
+		-- there can be hundreds of them, and this runs every frame.
 		Tracker.Connection(RunService.Heartbeat:Connect(function()
+			if not (States["Combat/Silent/Enabled"].Value or States["Combat/Aim/Enabled"].Value
+				or States["Combat/Grenades/ThrowAim"].Value)
+			then
+				return
+			end
+
+			local Checks = States["Combat/Selection/Checks"].Value
+			local Zombies = type(Checks) == "table" and Checks["Include Zombies"]
+
 			for _, Name in Folders do
+				if Name == "Zombies" and not Zombies then
+					continue
+				end
+
 				local Folder = workspace:FindFirstChild(Name)
 
 				if Folder then
@@ -157,15 +488,35 @@ return function(self)
 		Fire = Hooks.new(Bullets.Fire, function(self, ...)
 			local Silent = States["Combat/Silent/Enabled"].Value
 			local Suppress = States["Combat/Guns/Suppressed"].Value
+			local Penetrate = States["Combat/Guns/Wallbang"].Value
+			local Class = ...
+			local Seated = type(Class) == "table" and typeof(rawget(Class, "Vehicle")) == "Instance"
 
-			if not Silent and not Suppress then
+			if not Silent and not Suppress and not Penetrate and not Seated then
 				return Fire(self, ...)
 			end
 
 			local Arguments = table.pack(...)
 
+			if Seated and type(Arguments[3]) == "table" then
+				local Ok, Error = pcall(PassThroughVehicle, Arguments[1], Arguments[3])
+				if not Ok then
+					warn("[Citadelle] vehicle shot:", Error)
+				end
+			end
+
 			if Silent then
 				Redirect(Arguments)
+			end
+
+			-- after silent aim, so the path traced is the one the bullet will take
+			if Penetrate and type(Arguments[1]) == "table" and type(Arguments[3]) == "table"
+				and typeof(Arguments[4]) == "Vector3" and typeof(Arguments[5]) == "Vector3"
+			then
+				local Ok, Error = pcall(Wallbang, Arguments[1], Arguments[3], Arguments[4], Arguments[5])
+				if not Ok then
+					warn("[Citadelle] wallbang:", Error)
+				end
 			end
 
 			-- the gun is suppressed for this shot only, so it has no tracer and a quiet sound on this side
@@ -241,7 +592,59 @@ return function(self)
 				Position = Game.SpectatePosition
 			end
 
+			-- A respawn that is meant to land somewhere (Features/Misc/Movement.luau: back to where you died, or next to
+			-- a player). Characters.new asks for the map around the new character with the source "Spawn", while the
+			-- server still holds it anchored at its own spawn, and only then asks the server to let go. So this is the
+			-- moment to move it: before it ever stands at the spawn, with the map loaded and the ground waited for at
+			-- the new place, by the game's own code. The character is found by its root part being where the game says.
+			if Source == "Spawn" and Game.SpawnDestination and typeof(Position) == "Vector3" then
+				local Where = Game.SpawnDestination
+				Game.SpawnDestination = nil
+
+				local Point = Where()
+				local Folder = workspace:FindFirstChild("Characters")
+
+				if Point and Folder then
+					local Best, Nearest = nil, 1
+
+					for _, Model in Folder:GetChildren() do
+						local Root = Model:FindFirstChild("HumanoidRootPart")
+						local Away = Root and (Root.Position - Position).Magnitude
+
+						if Away and Away < Nearest then
+							Best, Nearest = Root, Away
+						end
+					end
+
+					if Best then
+						Best.CFrame = CFrame.new(Point) * Best.CFrame.Rotation
+						Position = Best.Position
+						Game.SpawnMoved = true
+					end
+				end
+			end
+
 			return Set(self, Position, Source, ...)
+		end).Reference
+	end
+
+	do --@ hide the game's crosshair while the custom one is on
+		-- Interface/Reticle.lua reads the "Crosshair Behavior" setting every frame, and its "Hidden" value fades every
+		-- part of the game's crosshair out and then hides it, the same as choosing Hidden in the game's own settings. So
+		-- while the custom crosshair is drawn, that one setting reads "Hidden". The saved setting is not touched, it is
+		-- only what the game is told, so turning the custom crosshair off gives the game's crosshair back as it was.
+		-- The no ammo and interact icons next to the crosshair belong to a different part of the reticle and stay.
+		local UserSettings = Game.Libraries.UserSettings
+		local GetSetting
+		GetSetting = Hooks.new(UserSettings.GetSetting, function(self, Name, ...)
+			if Name == "Crosshair Behavior"
+				and States["Visuals/Crosshair/Enabled"].Value
+				and States["Visuals/Crosshair/HideGame"].Value
+			then
+				return "Hidden"
+			end
+
+			return GetSetting(self, Name, ...)
 		end).Reference
 	end
 
@@ -330,6 +733,9 @@ return function(self)
 				if Real then
 					Arguments.Camera = Real.CFrame
 					Arguments.FieldOfView = Real.FieldOfView
+				elseif Game.ZoomReal then
+					-- the zoom narrows the field of view while the frame is drawn, the game's own is what it had
+					Arguments.FieldOfView = Game.ZoomReal
 				end
 			end
 

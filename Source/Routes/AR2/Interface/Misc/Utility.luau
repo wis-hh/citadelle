@@ -1,6 +1,7 @@
 local Base = require("@core/Base")
+local Game = require("@routes/AR2/Game")
 
--- read by Features/Misc/Utility.luau
+-- Read by Features/Misc/Utility.luau.
 -- The menu's own watermark and hotkey list are switched in Settings > Menu, so they are not repeated here.
 -- Rejoin and server hop are left out: AR2 servers are reserved servers, which a client cannot teleport into, and the
 -- game's own "Return To Lobby" request is checked for who called it.
@@ -10,19 +11,64 @@ return function(self)
 		Icon = "wrench",
 	})
 
-	local General = Tab:Section({ Name = "General", Side = 1 })
-	General:Toggle({ Name = "Anti AFK", Default = false, Description = "Stops Roblox kicking you after 20 minutes idle.", Flag = "Misc/AntiAFK" })
+	--@ session
+	do
+		local Section = Tab:Section({ Name = "Session", Icon = "gear", Side = 1 })
+		Section:Toggle({ Name = "Anti AFK", Default = false, Description = "Stops Roblox kicking you after 20 minutes idle.", Flag = "Misc/AntiAFK" })
+		Section:Toggle({ Name = "Join Alerts", Default = false, Tooltip = "A notification when someone joins or leaves.", Flag = "Misc/JoinAlerts" })
+		local Staff = Section:Toggle({
+			Name = "Staff Alert",
+			Default = true,
+			Description = "A notification when a moderator, administrator, developer or tester is in your server, with their rank.",
+			Flag = "Misc/Staff/Alert",
+			Callback = function(Value)
+				-- switched on: look at everyone again and announce the staff who are here now
+				if Value and Game.StaffCheck then
+					Game.StaffCheck()
+				end
+			end,
+		})
+		Staff:Settings():Toggle({
+			Name = "Leave Server",
+			Default = false,
+			Tooltip = "Leaves the game as soon as one is found. Testers count too.",
+			Flag = "Misc/Staff/Leave",
+		})
+	end
 
-	local Server = Tab:Section({ Name = "Server", Side = 2 })
-	Server:Toggle({ Name = "Player Join Alerts", Default = false, Description = "Shows a notification when someone joins or leaves.", Flag = "Misc/JoinAlerts" })
+	--@ staff
+	do
+		local Section = Tab:Section({ Name = "Staff", Icon = "user", Side = 2, Description = "Moderators, administrators, developers and testers in this server" })
 
-	local Interface = Tab:Section({ Name = "Interface", Side = 1 })
-	Interface:Toggle({ Name = "Frame Rate", Default = false, Flag = "Misc/FrameRate" })
-	Interface:Toggle({ Name = "Ping", Default = false, Flag = "Misc/Ping" })
-	Interface:Segmented({ Name = "Position", Options = { "Top Left", "Top Right", "Bottom Left" }, Default = "Top Left", Flag = "Misc/InfoPosition" })
+		-- shows only players the lookup in Features/Misc/Utility found a staff rank for, with the rank on their row. Not
+		-- saved in configs: it is who is here right now.
+		Game.StaffList = Section:PlayerList({
+			Name = "Staff",
+			Actions = {},
+			Search = false,
+			Height = 4 * 30 + 4,
+			Empty = "No staff in the server",
+			NoSave = true,
+			Filter = function(Player)
+				return Game.StaffRanks ~= nil and Game.StaffRanks[Player] ~= nil
+			end,
+			TagColors = {
+				Contractor = Color3.fromRGB(120, 170, 220),
+				Tester = Color3.fromRGB(120, 170, 220),
+				Moderator = Color3.fromRGB(240, 170, 80),
+				["Senior Moderator"] = Color3.fromRGB(240, 170, 80),
+				Administrator = Color3.fromRGB(230, 88, 88),
+				["Chief Administrator"] = Color3.fromRGB(230, 88, 88),
+				Developer = Color3.fromRGB(230, 88, 88),
+			},
+		})
+	end
 
-	local Chat = Tab:Section({ Name = "Chat", Side = 2 })
-	Chat:Toggle({ Name = "Keep Chat Open", Default = false, Description = "Stops the chat closing when you aim or close it.", Flag = "Misc/ChatHistory" })
-	Chat:Toggle({ Name = "Mute Spam", Default = false, Description = "Mutes anyone who repeats a message 3 times in 30 seconds or sends 6 in 10.", Flag = "Misc/MuteSpam" })
-	Chat:Toggle({ Name = "Chat Notifications", Default = false, Description = "Shows other players' messages as notifications.", Flag = "Misc/ChatNotify" })
+	--@ watermark
+	do
+		local Section = Tab:Section({ Name = "Watermark", Icon = "layout", Side = 2, Description = "Live numbers at the end of the menu's watermark" })
+
+		Section:Toggle({ Name = "Frame Rate", Default = false, Tooltip = "Frames per second, averaged over half a second.", Flag = "Misc/FrameRate" })
+		Section:Toggle({ Name = "Ping", Default = false, Tooltip = "Round trip time to the server.", Flag = "Misc/Ping" })
+	end
 end

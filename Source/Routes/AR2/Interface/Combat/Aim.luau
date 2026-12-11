@@ -1,38 +1,301 @@
 local Base = require("@core/Base")
 
--- Read by Features/Combat/Aim.luau. Targets are picked with the Selection settings of the Players tab (checks, priority,
--- distance, hit part) and led with its Predict Movement and Bullet Drop settings.
--- Not offered: AR2 has no downed state and no safe zones, and the client is never sent other players' health, so there
--- is nothing honest to read for "Ignore Downed", "Ignore Safe Zones", "Prefer Low Health" or a health readout.
+-- Everything that picks or hits a target, in one tab. Each feature is one toggle and its tuning sits behind the
+-- toggle's cog, so the tab reads as a list of features. The Selection section is shared by silent aim, camera aim,
+-- the trigger bot, melee and grenades.
+-- Not offered: AR2 has no downed state and no safe zones, and the client is never sent other players' health.
 return function(self)
 	local Tab = Base.Window:Tab({
 		Name = "Aim",
 		Icon = "target",
 	})
 
-	local Camera = Tab:Section({ Name = "Camera Aim", Side = 1 })
-	local Enabled = Camera:Toggle({
-		Name = "Enabled",
-		Default = false,
-		Keybind = Enum.UserInputType.MouseButton2,
-		KeybindMode = "Hold",
-		Description = "Turns your own camera toward the selected target while held. Uses the Selection settings of the Players tab.",
-		Flag = "Combat/Aim/Enabled",
-	})
-	Camera:Slider({ Name = "Smoothness", Min = 1, Max = 100, Default = 20, Suffix = "%", Flag = "Combat/Aim/Smoothness", DependsOn = Enabled })
-	Camera:Slider({ Name = "FOV Radius", Min = 10, Max = 800, Default = 120, Suffix = "px", Flag = "Combat/Aim/FOV", DependsOn = Enabled })
-	Camera:Toggle({ Name = "Sticky Target", Default = false, Description = "Keeps the same target until the key is released or it is no longer valid.", Flag = "Combat/Aim/Sticky", DependsOn = Enabled })
+	--@ silent aim
+	do
+		local Section = Tab:Section({ Name = "Silent Aim", Icon = "target", Side = 1 })
 
-	local Trigger = Tab:Section({ Name = "Trigger Bot", Side = 2 })
-	local Auto = Trigger:Toggle({ Name = "Enabled", Default = false, Description = "Fires when a target is under your crosshair.", Flag = "Combat/Trigger/Enabled" })
-	Trigger:Slider({ Name = "Delay", Min = 0, Max = 500, Default = 60, Suffix = "ms", Flag = "Combat/Trigger/Delay", DependsOn = Auto })
-	Trigger:Toggle({ Name = "Visible Only", Default = true, Description = "Off: also fires when the target is behind a wall.", Flag = "Combat/Trigger/Visible", DependsOn = Auto })
+		local Enabled = Section:Toggle({
+			Name = "Enabled",
+			Default = false,
+			Keybind = Enum.UserInputType.MouseButton2,
+			KeybindMode = "Hold",
+			KeybindName = "Silent Aim",
+			Description = "Redirects your shots to the selected target while held.",
+			Flag = "Combat/Silent/Enabled",
+		})
 
-	local Info = Tab:Section({ Name = "Target Info", Side = 2 })
-	local Show = Info:Toggle({ Name = "Show Target Info", Default = false, Description = "The name and distance of the current target, under the crosshair.", Flag = "Combat/Info/Enabled" })
-	Info:Toggle({ Name = "Distance", Default = true, Flag = "Combat/Info/Distance", DependsOn = Show })
+		local Settings = Enabled:Settings()
+		Settings:Segmented({
+			Name = "Hit Part",
+			Options = { "Head", "Torso", "Closest" },
+			Default = "Head",
+			Tooltip = "Which part of the target shots go to.",
+			Flag = "Combat/Silent/Part",
+		})
+		Settings:Toggle({ Name = "Predict Movement", Default = true, Tooltip = "Leads moving targets.", Flag = "Combat/Silent/Prediction" })
+		Settings:Toggle({ Name = "Bullet Drop", Default = true, Tooltip = "Aims above for gravity.", Flag = "Combat/Silent/Drop" })
+		Settings:Toggle({ Name = "Only While Aiming", Default = false, Tooltip = "Only while you aim or are scoped in.", Flag = "Combat/Shots/AimOnly" })
+		Settings:Slider({
+			Name = "Minimum Range",
+			Min = 0,
+			Max = 100,
+			Default = 0,
+			Suffix = "st",
+			Tooltip = "Closer targets are shot where you aim.",
+			Flag = "Combat/Shots/MinRange",
+		})
 
-	local Indicators = Tab:Section({ Name = "Indicators", Side = 1 })
-	Indicators:Toggle({ Name = "Highlight Target", Default = false, Color = Color3.fromRGB(255, 80, 80), Description = "Outlines the selected target.", Flag = "Combat/Aim/Highlight" })
-	Indicators:Toggle({ Name = "Show Prediction Point", Default = false, Color = Color3.fromRGB(80, 200, 255), Description = "Marks where shots are aimed after prediction.", Flag = "Combat/Aim/PredictionPoint" })
+		local Fov = Section:Toggle({
+			Name = "Use FOV",
+			Default = true,
+			Tooltip = "Only targets inside a circle around your mouse.",
+			Flag = "Combat/Silent/FOV/Enabled",
+			DependsOn = Enabled,
+		})
+		Fov:Settings():Toggle({
+			Name = "Show Circle",
+			Default = true,
+			Color = Color3.fromRGB(255, 255, 255),
+			ColorAlpha = 0,
+			Tooltip = "Draws the FOV circle.",
+			Flag = "Combat/Silent/FOV/Visible",
+		})
+		Section:Slider({
+			Name = "FOV Radius",
+			Min = 10,
+			Max = 800,
+			Default = 150,
+			Suffix = "px",
+			Tooltip = "Size of the circle on screen.",
+			Flag = "Combat/Silent/FOV/Radius",
+			DependsOn = Fov,
+		})
+
+		local Line = Section:Toggle({
+			Name = "Target Line",
+			Default = false,
+			Color = Color3.fromRGB(255, 255, 255),
+			ColorAlpha = 0,
+			Description = "Draws a line to the target while silent aim is held.",
+			Flag = "Combat/Silent/Line/Visible",
+			DependsOn = Enabled,
+		})
+		Section:Segmented({
+			Name = "Line From",
+			Options = { "Bottom", "Center", "Mouse" },
+			Default = "Bottom",
+			Tooltip = "Where on screen the line starts.",
+			Flag = "Combat/Silent/Line/Origin",
+			DependsOn = Line,
+		})
+	end
+
+	--@ camera aim
+	do
+		local Section = Tab:Section({ Name = "Camera Aim", Icon = "robot", Side = 1, Collapsible = true })
+
+		local Enabled = Section:Toggle({
+			Name = "Enabled",
+			Default = false,
+			Keybind = Enum.UserInputType.MouseButton2,
+			KeybindMode = "Hold",
+			KeybindName = "Camera Aim",
+			Description = "Turns your camera toward the selected target while held.",
+			Flag = "Combat/Aim/Enabled",
+		})
+		Section:Slider({
+			Name = "Smoothness",
+			Min = 1,
+			Max = 100,
+			Default = 20,
+			Suffix = "%",
+			Tooltip = "Higher turns slower and looks more natural, 1% snaps.",
+			Flag = "Combat/Aim/Smoothness",
+			DependsOn = Enabled,
+		})
+		Section:Slider({
+			Name = "FOV",
+			Min = 10,
+			Max = 800,
+			Default = 120,
+			Suffix = "px",
+			Tooltip = "Only targets this close to your mouse are picked.",
+			Flag = "Combat/Aim/FOV",
+			DependsOn = Enabled,
+		})
+		Section:Toggle({
+			Name = "Sticky Target",
+			Default = false,
+			Tooltip = "Keeps one target until you let go or it is no longer valid.",
+			Flag = "Combat/Aim/Sticky",
+			DependsOn = Enabled,
+		})
+	end
+
+	--@ trigger bot
+	do
+		local Section = Tab:Section({ Name = "Trigger Bot", Icon = "bullet", Side = 2, Collapsible = true })
+
+		local Enabled = Section:Toggle({
+			Name = "Enabled",
+			Default = false,
+			KeybindName = "Trigger Bot",
+			Description = "Fires when a target is under your crosshair.",
+			Flag = "Combat/Trigger/Enabled",
+		})
+		Section:Slider({
+			Name = "Delay",
+			Min = 0,
+			Max = 500,
+			Default = 60,
+			Suffix = "ms",
+			Tooltip = "How long the target must stay under the crosshair first.",
+			Flag = "Combat/Trigger/Delay",
+			DependsOn = Enabled,
+		})
+		Section:Toggle({
+			Name = "Visible Only",
+			Default = true,
+			Tooltip = "Off: also fires when the target is behind a wall.",
+			Flag = "Combat/Trigger/Visible",
+			DependsOn = Enabled,
+		})
+	end
+
+	--@ selection, shared by every aim feature
+	do
+		local Section = Tab:Section({ Name = "Selection", Icon = "search", Side = 2, Description = "Used by every aim, melee and grenade feature" })
+
+		Section:Chips({
+			Name = "Checks",
+			Options = { "Visible Only", "Team Check", "Include Zombies" },
+			Default = { "Visible Only", "Team Check" },
+			Multi = true,
+			Flag = "Combat/Selection/Checks",
+			Tooltip = "Visible Only skips targets behind walls, Team Check skips your squad, Include Zombies also targets zombies.",
+		})
+
+		local Priority = Section:Dropdown({
+			Name = "Priority",
+			Options = { "Hit Chance", "Near Crosshair", "Nearest" },
+			Default = "Hit Chance",
+			Multi = false,
+			Description = "Hit Chance mixes near crosshair and near you with a chance roll. Near Crosshair is closest to your mouse, Nearest is closest to you.",
+			Flag = "Combat/Selection/Target",
+		})
+		Section:RangeSlider({
+			Name = "Hit Chance",
+			Min = 0,
+			Max = 100,
+			Default = { 20, 80 },
+			Suffix = "%",
+			Description = "Each shot's chance to be redirected is picked between these two.",
+			Flag = "Combat/Selection/Chance",
+			DependsOn = Priority,
+			DependsValue = "Hit Chance",
+		})
+		Section:Slider({
+			Name = "Max Distance",
+			Min = 50,
+			Max = 2000,
+			Default = 800,
+			Suffix = "st",
+			Tooltip = "Targets further away are ignored.",
+			Flag = "Combat/Selection/Distance",
+		})
+	end
+
+	--@ hitbox expander
+	do
+		local Section = Tab:Section({ Name = "Hitbox Expander", Icon = "cube", Side = 2, Collapsible = true })
+
+		local Enabled = Section:Toggle({
+			Name = "Enabled",
+			Default = false,
+			Keybind = Enum.KeyCode.H,
+			KeybindName = "Hitbox Expander",
+			Color = Color3.fromRGB(255, 90, 90),
+			ColorAlpha = 0.6,
+			Description = "Makes enemy heads bigger so shots land more easily.",
+			Flag = "Combat/Hitbox/Enabled",
+		})
+
+		local Settings = Enabled:Settings()
+		Settings:Toggle({ Name = "Visualize", Default = true, Tooltip = "Shows the enlarged heads.", Flag = "Combat/Hitbox/Visualize" })
+		Settings:Segmented({
+			Name = "Material",
+			Options = { "Neon", "Glass", "Flat" },
+			Default = "Glass",
+			Tooltip = "How the shown heads look.",
+			Flag = "Combat/Hitbox/Material",
+			DependsOn = "Combat/Hitbox/Visualize",
+		})
+		Settings:Slider({
+			Name = "Update Every",
+			Min = 0,
+			Max = 1000,
+			Default = 100,
+			Suffix = "ms",
+			Tooltip = "Higher is lighter on FPS.",
+			Flag = "Combat/Hitbox/Rate",
+		})
+
+		Section:Slider({
+			Name = "Head Size",
+			Min = 0,
+			Max = 100,
+			Default = 0,
+			Suffix = "st",
+			Description = "Edge length of the enlarged head. Anything smaller than the real head leaves it alone.",
+			Flag = "Combat/Hitbox/Multiplier",
+			DependsOn = Enabled,
+		})
+		Section:Chips({
+			Name = "Apply To",
+			Options = { "Players", "Zombies", "Teammates" },
+			Default = { "Players" },
+			Multi = true,
+			Flag = "Combat/Hitbox/Targets",
+			DependsOn = Enabled,
+			Tooltip = "Whose heads are enlarged.",
+		})
+		Section:Slider({
+			Name = "Range",
+			Min = 50,
+			Max = 2000,
+			Default = 500,
+			Suffix = "st",
+			Tooltip = "Only heads this close are enlarged.",
+			Flag = "Combat/Hitbox/Range",
+			DependsOn = Enabled,
+		})
+	end
+
+	--@ indicators
+	do
+		local Section = Tab:Section({ Name = "Indicators", Icon = "layout", Side = 1, Collapsible = true })
+
+		Section:Toggle({
+			Name = "Highlight Target",
+			Default = false,
+			Color = Color3.fromRGB(255, 80, 80),
+			Description = "Outlines the selected target.",
+			Flag = "Combat/Aim/Highlight",
+		})
+		Section:Toggle({
+			Name = "Prediction Point",
+			Default = false,
+			Color = Color3.fromRGB(80, 200, 255),
+			Description = "Marks where shots are aimed after prediction.",
+			Flag = "Combat/Aim/PredictionPoint",
+		})
+
+		local Info = Section:Toggle({
+			Name = "Target Info",
+			Default = false,
+			Description = "The current target's name under the crosshair.",
+			Flag = "Combat/Info/Enabled",
+		})
+		Info:Settings():Toggle({ Name = "Show Distance", Default = true, Tooltip = "Adds the distance in studs.", Flag = "Combat/Info/Distance" })
+	end
 end

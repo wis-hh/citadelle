@@ -291,6 +291,53 @@ return function(self)
 		ReleaseStale()
 	end)
 
+	--// Zoom
+	-- Zoom narrows the field of view by a factor while it is on, with the toggle's key held (or switched on). The
+	-- game's camera writes its field of view every frame, aim zoom included, so the value is lent: it is put back
+	-- before the game steps (priority First) and the zoomed one written after it (priority Last), the same way the
+	-- spectate view is, so the game never reads a field of view that is not its own. The factor is eased, so it
+	-- opens and closes smoothly, and applied to the half angle's tangent, which is what a lens does: 3x is a third as
+	-- wide to the eye, not a third of the degrees. The state report to the server carries the field of view, so the
+	-- game's own value is what the Encode hook (Hooks.luau) sends while zoomed (Game.ZoomReal).
+	-- Mouse sensitivity is not scaled: it is the game's camera that reads the mouse.
+	local Factor = 1
+	local Lent = nil
+
+	RunService:BindToRenderStep("Citadelle Zoom Restore", Enum.RenderPriority.First.Value, function()
+		if Lent then
+			Lent.Camera.FieldOfView = Lent.FieldOfView
+			Lent = nil
+			Game.ZoomReal = nil
+		end
+	end)
+
+	RunService:BindToRenderStep("Citadelle Zoom", Enum.RenderPriority.Last.Value, function(Delta)
+		local Goal = if States["World/Zoom/Enabled"].Value and not Game.SpectateTarget then States["World/Zoom/Amount"].Value else 1
+		Factor += (Goal - Factor) * (1 - math.exp(-14 * Delta))
+
+		if math.abs(Goal - Factor) < 0.005 then
+			Factor = Goal
+		end
+
+		local Camera = workspace.CurrentCamera
+		if Factor > 1.001 and Camera then
+			Lent = { Camera = Camera, FieldOfView = Camera.FieldOfView }
+			Game.ZoomReal = Camera.FieldOfView
+			Camera.FieldOfView = math.deg(2 * math.atan(math.tan(math.rad(Camera.FieldOfView) / 2) / Factor))
+		end
+	end)
+
+	Base.OnCleanup(function()
+		RunService:UnbindFromRenderStep("Citadelle Zoom Restore")
+		RunService:UnbindFromRenderStep("Citadelle Zoom")
+
+		if Lent then
+			Lent.Camera.FieldOfView = Lent.FieldOfView
+			Lent = nil
+		end
+		Game.ZoomReal = nil
+	end)
+
 	Base.OnCleanup(function()
 		RunService:UnbindFromRenderStep("Citadelle Lighting")
 		RunService:UnbindFromRenderStep("Citadelle No Shake")

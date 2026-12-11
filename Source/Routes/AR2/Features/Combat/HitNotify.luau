@@ -49,8 +49,33 @@ return function(self)
 		return Closest
 	end
 
+	-- the most health a character can have, from your own character
+	local function MaxHealth()
+		local Current = Game.Classes.Players.get()
+		local Health = Current and Current.Character and Current.Character.Health
+		return Health and Health.Max or DefaultMax
+	end
+
+	-- the damage you have done to Player lately, started again after a quiet spell (they have likely healed) or
+	-- once they have a new character (they died and spawned again)
+	local function Recent(Player)
+		local Total = Totals[Player]
+		if Total and (os.clock() - Total.Time > ForgetAfter or Total.Character ~= Player.Character) then
+			Totals[Player] = nil
+			return nil
+		end
+		return Total
+	end
+
+	-- Estimated health of another player, as a share of full, for the ESP. The server only sends health for your own
+	-- squad, so this is the maximum minus what your bullets did: other people's damage, bleeding and healing are not seen.
+	Game.EstimateHealth = function(Player)
+		local Total = Recent(Player)
+		return math.clamp(1 - (if Total then Total.Damage else 0) / MaxHealth(), 0, 1)
+	end
+
 	local function Report(Position, Damage)
-		if not States["Combat/Visuals/HitNotify"].Value or type(Damage) ~= "number" or Damage <= 0 then
+		if type(Damage) ~= "number" or Damage <= 0 then
 			return
 		end
 
@@ -59,21 +84,19 @@ return function(self)
 			return
 		end
 
-		-- the most health a character can have, from your own character
-		local Current = Game.Classes.Players.get()
-		local Max = Current and Current.Character and Current.Character.Health and Current.Character.Health.Max or DefaultMax
-
-		-- health left is the maximum minus everything you have done to them lately
-		local Now = os.clock()
-		local Total = Totals[Player]
-
-		if not Total or Now - Total.Time > ForgetAfter then
-			Total = { Damage = 0, Time = Now }
+		-- counted whether or not notifications are on, the ESP health bar reads it too
+		local Total = Recent(Player)
+		if not Total then
+			Total = { Damage = 0, Time = os.clock(), Character = Player.Character }
 			Totals[Player] = Total
 		end
 
 		Total.Damage += Damage
-		Total.Time = Now
+		Total.Time = os.clock()
+
+		if not States["Combat/Visuals/HitNotify"].Value then
+			return
+		end
 
 		local Mine = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
 		local Theirs = Player.Character and Player.Character:FindFirstChild("HumanoidRootPart")
@@ -84,7 +107,7 @@ return function(self)
 				"Hit %s for %d  |  %d left  |  %d studs",
 				Player.Name,
 				math.round(Damage),
-				math.max(math.round(Max - Total.Damage), 0),
+				math.max(math.round(MaxHealth() - Total.Damage), 0),
 				math.round(Distance)
 			),
 			Icon = "target",
@@ -108,6 +131,7 @@ return function(self)
 	end))
 
 	Base.OnCleanup(function()
+		Game.EstimateHealth = nil
 		if Handlers["Bullet Damage"] == Wrapped then
 			Handlers["Bullet Damage"] = Original
 		end

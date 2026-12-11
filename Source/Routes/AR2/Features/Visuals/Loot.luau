@@ -138,20 +138,6 @@ return function(self)
 		end
 	end)
 
-	-- vehicle names come from the vehicle's own Config module, the same way the game's mouse-over text gets them
-	local VehicleNames = setmetatable({}, { __mode = "k" })
-	local function VehicleName(Model)
-		local Name = VehicleNames[Model]
-		if not Name then
-			local Ok, Result = pcall(function()
-				return Game.Interface.Vehicle:GetDisplayName(Model)
-			end)
-			Name = if Ok and type(Result) == "string" then Result else Model.Name
-			VehicleNames[Model] = Name
-		end
-		return Name
-	end
-
 	--// Scan
 	-- Builds the list of marks to draw: { Part, Label, Color, Opacity, Distance, Loot }. Mark tables are reused.
 	local Marks, MarkCount = {}, 0
@@ -178,11 +164,10 @@ return function(self)
 		local Enabled = States["World/Loot/Enabled"].Value
 		local ShowContainers = Enabled and States["World/Loot/Containers"].Value
 		local ShowItems = Enabled and States["World/Loot/Items"].Value
-		local ShowVehicles = States["World/Vehicles"].Value
 		local ShowDeployables = States["World/Deployables"].Value
 		local Alert = States["World/Loot/Alert"].Value
 
-		if not (ShowContainers or ShowItems or ShowVehicles or ShowDeployables or Alert) then
+		if not (ShowContainers or ShowItems or ShowDeployables or Alert) then
 			return
 		end
 
@@ -304,19 +289,6 @@ return function(self)
 			end
 		end
 
-		-- vehicles are few and the server keeps them all in workspace.Vehicles, so they have no distance limit
-		local Folder = ShowVehicles and workspace:FindFirstChild("Vehicles")
-		if Folder then
-			local Color, Opacity = ToggleColor("World/Vehicles")
-
-			for _, Vehicle in Folder:GetChildren() do
-				local Part = Vehicle:IsA("Model") and PartOf(Vehicle)
-				if Part then
-					AddMark(Part, VehicleName(Vehicle), Color, Opacity, (Part.Position - Origin).Magnitude)
-				end
-			end
-		end
-
 		-- nearest first, so the draw cap drops the far ones
 		for Index = MarkCount + 1, #Marks do
 			Marks[Index].Part = nil
@@ -414,7 +386,7 @@ return function(self)
 			Push("FilledCircle", Point, DotRadius + 1, Black, Mark.Opacity, 12)
 			Push("FilledCircle", Point, DotRadius, Mark.Color, Mark.Opacity, 12)
 
-			-- Show Name only covers loot, vehicles and deployables always carry their name
+			-- Show Name only covers loot, deployables always carry their name
 			if LootNames or not Mark.Loot then
 				local Text = `{Mark.Label} [{math.floor((Position - Origin).Magnitude)}]`
 				local At = Vector2.new(Screen.X, Screen.Y - DotRadius - TextSize - 1)
