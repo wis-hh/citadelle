@@ -65,6 +65,7 @@ return function(self)
 		Section:Toggle({
 			Name = "Zoom",
 			Default = false,
+			Keybind = false,
 			KeybindMode = "Hold",
 			KeybindName = "Zoom",
 			Description = "Zooms the view in. Click the box beside it to give it a key: it zooms while you hold the key. Right click the box to make the key switch it on and off instead.",

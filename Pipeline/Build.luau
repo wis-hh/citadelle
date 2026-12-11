@@ -246,8 +246,13 @@ local function Deploy(Options, Version)
 			"Bypass",
 			"-NoProfile",
 			"-Command",
-			`code --wait '{ReleaseBody}'`,
+			-- the first of VS Code, VS Code Insiders found, and Notepad if neither is installed. Every one of them is
+			-- waited for, so the next prompt comes only after the notes window is closed.
+			"$File = '" .. ReleaseBody .. "'; "
+				.. "$Editor = Get-Command code, code-insiders -ErrorAction SilentlyContinue | Select-Object -First 1; "
+				.. "if ($Editor) { & $Editor.Source --wait $File } else { Start-Process notepad -ArgumentList $File -Wait }",
 		})
+		print("Notes window closed.")
 	end
 
 	if not Io.prompt("confirm", "Release notes saved? Confirm to publish") then
