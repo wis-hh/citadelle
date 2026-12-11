@@ -368,6 +368,12 @@ return function(self)
 		local Mine = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
 		local Origin = if Mine then Mine.Position else Camera.CFrame.Position
 
+		-- projected by hand, the same maths as Camera:WorldToViewportPoint, which is a call into the engine per mark
+		local Viewport = Camera.ViewportSize
+		local Inverse = Camera.CFrame:Inverse()
+		local HalfW, HalfH = Viewport.X / 2, Viewport.Y / 2
+		local Scale = HalfH / math.tan(math.rad(Camera.FieldOfView) / 2)
+
 		for Index = 1, math.min(MarkCount, MaxDraw) do
 			local Mark = Marks[Index]
 			local Part = Mark.Part
@@ -377,19 +383,25 @@ return function(self)
 			end
 
 			local Position = Part.Position
-			local Screen, OnScreen = Camera:WorldToViewportPoint(Position)
-			if not OnScreen then
+			local Relative = Inverse * Position
+			local Depth = -Relative.Z
+			if Depth <= 0.1 then
 				continue
 			end
 
-			local Point = Vector2.new(Screen.X, Screen.Y)
+			local X, Y = HalfW + Relative.X / Depth * Scale, HalfH - Relative.Y / Depth * Scale
+			if X < 0 or X > Viewport.X or Y < 0 or Y > Viewport.Y then
+				continue
+			end
+
+			local Point = Vector2.new(X, Y)
 			Push("FilledCircle", Point, DotRadius + 1, Black, Mark.Opacity, 12)
 			Push("FilledCircle", Point, DotRadius, Mark.Color, Mark.Opacity, 12)
 
 			-- Show Name only covers loot, deployables always carry their name
 			if LootNames or not Mark.Loot then
 				local Text = `{Mark.Label} [{math.floor((Position - Origin).Magnitude)}]`
-				local At = Vector2.new(Screen.X, Screen.Y - DotRadius - TextSize - 1)
+				local At = Vector2.new(X, Y - DotRadius - TextSize - 1)
 				if Outline then
 					Push("OutlinedText", At, TextFont, TextSize, Mark.Color, Mark.Opacity, Black, Mark.Opacity, Text, true)
 				else

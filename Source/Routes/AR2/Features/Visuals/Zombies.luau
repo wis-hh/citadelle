@@ -195,6 +195,7 @@ return function(self)
 		table.clear(Entry.Chams)
 		Entry.ChamsShown = false
 		Entry.ChamsFor = nil
+		Entry.ChamState = nil
 	end
 
 	local function Remove(Entry)
@@ -226,21 +227,48 @@ return function(self)
 		-- half see-through at full color opacity, the color's own alpha fades it further
 		local Transparency = 1 - Settings.HighlightOpacity * 0.5
 
-		for Part, Adornment in Entry.Chams do
-			local Size = ((Game.HitboxRealSizes and Game.HitboxRealSizes[Part]) or Part.Size) * ChamsInflate
+		-- what was written is kept and compared with instead of read back, sizes are looked at a few times a second
+		local State = Entry.ChamState
+		if not State then
+			State = { Sizes = {}, NextSize = 0 }
+			Entry.ChamState = State
+		end
 
-			if Adornment.Size ~= Size then
-				Adornment.Size = Size
+		local Now = os.clock()
+		local Resize = Now >= State.NextSize
+		if Resize then
+			State.NextSize = Now + 0.25
+		end
+
+		local Recolor = State.Color ~= Color
+		local Fade = State.Transparency == nil or math.abs(State.Transparency - Transparency) > 0.004
+		local Show = not Entry.ChamsShown
+		local Real = Game.HitboxRealSizes
+
+		for Part, Adornment in Entry.Chams do
+			if Resize then
+				local Size = ((Real and Real[Part]) or Part.Size) * ChamsInflate
+
+				if State.Sizes[Part] ~= Size then
+					State.Sizes[Part] = Size
+					Adornment.Size = Size
+				end
 			end
-			if Adornment.Color3 ~= Color then
+
+			if Recolor then
 				Adornment.Color3 = Color
 			end
-			if math.abs(Adornment.Transparency - Transparency) > 0.004 then
+			if Fade then
 				Adornment.Transparency = Transparency
 			end
-			if not Adornment.Visible then
+			if Show then
 				Adornment.Visible = true
 			end
+		end
+
+		State.Color = Color
+		if Fade then
+			State.Transparency = Transparency
 		end
 
 		Entry.ChamsShown = true
@@ -447,26 +475,25 @@ return function(self)
 		Push("Line", From, To, Color, Opacity, Thickness)
 	end
 
+	-- the direction each corner's two lines run in, made once
+	local CornerAcross = { Vector2.new(1, 0), Vector2.new(-1, 0), Vector2.new(1, 0), Vector2.new(-1, 0) }
+	local CornerDown = { Vector2.new(0, 1), Vector2.new(0, 1), Vector2.new(0, -1), Vector2.new(0, -1) }
+
 	local function DrawBox(Left, Top, Right, Bottom, Color, Opacity, Style)
 		local Width, Height = Right - Left, Bottom - Top
 
 		if Style == "Corners" then
 			local Length = math.max(math.floor(math.min(Width, Height) * 0.25), 3)
-			local Corners = {
-				{ Vector2.new(Left, Top), Vector2.new(1, 0), Vector2.new(0, 1) },
-				{ Vector2.new(Right, Top), Vector2.new(-1, 0), Vector2.new(0, 1) },
-				{ Vector2.new(Left, Bottom), Vector2.new(1, 0), Vector2.new(0, -1) },
-				{ Vector2.new(Right, Bottom), Vector2.new(-1, 0), Vector2.new(0, -1) },
-			}
-
-			for _, Corner in Corners do
-				local Point, Across, Down = Corner[1], Corner[2], Corner[3]
+			for Index = 1, 4 do
+				local Point = Vector2.new(if Index % 2 == 0 then Right else Left, if Index > 2 then Bottom else Top)
+				local Across, Down = CornerAcross[Index], CornerDown[Index]
 				Line(Point - Across, Point + Across * (Length + 1), Black, Opacity * 0.8, 3)
 				Line(Point - Down, Point + Down * (Length + 1), Black, Opacity * 0.8, 3)
 			end
 
-			for _, Corner in Corners do
-				local Point, Across, Down = Corner[1], Corner[2], Corner[3]
+			for Index = 1, 4 do
+				local Point = Vector2.new(if Index % 2 == 0 then Right else Left, if Index > 2 then Bottom else Top)
+				local Across, Down = CornerAcross[Index], CornerDown[Index]
 				Line(Point, Point + Across * Length, Color, Opacity, 1)
 				Line(Point, Point + Down * Length, Color, Opacity, 1)
 			end

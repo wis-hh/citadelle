@@ -415,7 +415,7 @@ return function(self)
 			end
 		end
 
-		local Target, Part = Game.GetTarget()
+		local Target, Part = Game.GetTarget(true)
 
 		if not Target then
 			return
@@ -726,6 +726,14 @@ return function(self)
 				if States["Combat/Guns/NoSpread"].Value then
 					Arguments.FirstPerson = true
 					Arguments.Zooming = true
+				end
+
+				-- Spin Bot: the look direction is what the server and other players take the facing from (see Movement.luau)
+				local Spin = Game.SpinReport and Game.SpinReport()
+				local Look = Arguments.LookDirection
+				if Spin and typeof(Look) == "Vector3" then
+					local Cos, Sin = math.cos(Spin), math.sin(Spin)
+					Arguments.LookDirection = Vector3.new(Look.X * Cos + Look.Z * Sin, Look.Y, Look.Z * Cos - Look.X * Sin)
 				end
 
 				-- while spectating the view is drawn over the game's camera, so report what the game had there

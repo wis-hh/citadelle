@@ -143,10 +143,21 @@ return function(self)
 			Record.Visual = Box
 		end
 
-		Box.Size = Size
-		Box.Material = Materials[States["Combat/Hitbox/Material"].Value] or Enum.Material.Glass
-		Box.Color = Toggle.Color.Value
-		Box.Transparency = Toggle.Color.Alpha
+		local Material = Materials[States["Combat/Hitbox/Material"].Value] or Enum.Material.Glass
+		local Color, Alpha = Toggle.Color.Value, Toggle.Color.Alpha
+
+		if Box.Size ~= Size then
+			Box.Size = Size
+		end
+		if Box.Material ~= Material then
+			Box.Material = Material
+		end
+		if Box.Color ~= Color then
+			Box.Color = Color
+		end
+		if Box.Transparency ~= Alpha then
+			Box.Transparency = Alpha
+		end
 	end
 
 	local function Expand(Model, Head, Edge, Baseline)
@@ -189,17 +200,24 @@ return function(self)
 
 		-- not CanCollide so that the big box does not push you around, while staying hittable: bullets only skip
 		-- parts that are both not CanCollide and fully transparent, and the head's own Transparency is left alone
-		Head.CanCollide = false
-		Head.Massless = true
+		if Head.CanCollide then
+			Head.CanCollide = false
+		end
+		if not Head.Massless then
+			Head.Massless = true
+		end
 
 		-- the head keeps looking like itself. A SpecialMesh of a basic type is drawn at part size times Scale, so its
 		-- scale shrinks by as much as the part grew. A file mesh is drawn at its own size whatever the part is. A
 		-- MeshPart grows with the part, so it is hidden while it is enlarged.
 		if Record.Mesh then
 			if Record.Mesh.MeshType ~= Enum.MeshType.FileMesh then
-				Record.Mesh.Scale = Record.MeshScale * Real / Size
+				local Scale = Record.MeshScale * Real / Size
+				if Record.Mesh.Scale ~= Scale then
+					Record.Mesh.Scale = Scale
+				end
 			end
-		elseif Head:IsA("MeshPart") then
+		elseif Head:IsA("MeshPart") and Head.LocalTransparencyModifier ~= 1 then
 			Head.LocalTransparencyModifier = 1
 		end
 
@@ -208,6 +226,15 @@ return function(self)
 
 	-- the head to enlarge, or nothing when this model should be left alone right now
 	local function Wanted(Model, Kind, Targets, Origin, Range, Edge)
+		-- a kind that is not a target is not looked into, there can be hundreds of zombies
+		if Kind == "Zombie" then
+			if not Targets.Zombies then
+				return nil
+			end
+		elseif Model == LocalPlayer.Character then
+			return nil
+		end
+
 		local Head = Model:FindFirstChild("Head")
 
 		if not Head or not Head:IsA("BasePart") or Head.Transparency >= 1 then

@@ -29,6 +29,11 @@ return function(self)
 	local Original = setmetatable({}, { __mode = "k" })
 
 	Tracker.Connection(RunService.Heartbeat:Connect(function()
+		-- off, with no gun still holding a changed list: nothing to look at
+		if not States["Combat/Guns/AllFireModes"].Value and next(Original) == nil then
+			return
+		end
+
 		local _, Item = Equipped()
 
 		if not Item then
@@ -109,9 +114,14 @@ return function(self)
 	end
 
 	Tracker.Connection(RunService.RenderStepped:Connect(function()
+		if not States["Combat/Guns/KeepFiring"].Value then
+			Fired = false
+			return
+		end
+
 		local Character, Item = Equipped()
 
-		if not States["Combat/Guns/KeepFiring"].Value or not Item or Item.FireMode ~= "Automatic" or not TriggerHeld() then
+		if not Item or Item.FireMode ~= "Automatic" or not TriggerHeld() then
 			Fired = false
 			return
 		end

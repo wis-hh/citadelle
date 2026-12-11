@@ -19,15 +19,23 @@ local function PassesAll(Filters: {Filter}, Player: Player?, Character: Model, P
 	return true
 end
 
+-- one set of parameters for every line of sight check: making one per candidate per frame is what costs, and the
+-- filter only has to be set again when the character changes
+local SightParams = RaycastParams.new()
+SightParams.FilterType = Enum.RaycastFilterType.Exclude
+local SightIgnoring = nil
+
 --@ public
 function Targeting.IsVisible(Player: Player?, Character: Model, Part: BasePart): boolean
 	local Origin = workspace.CurrentCamera.CFrame.Position
 
-	local Params = RaycastParams.new()
-	Params.FilterType = Enum.RaycastFilterType.Exclude
-	Params.FilterDescendantsInstances = { LocalPlayer.Character }
+	local Mine = LocalPlayer.Character
+	if Mine ~= SightIgnoring then
+		SightIgnoring = Mine
+		SightParams.FilterDescendantsInstances = { Mine }
+	end
 
-	local Result = workspace:Raycast(Origin, Part.Position - Origin, Params)
+	local Result = workspace:Raycast(Origin, Part.Position - Origin, SightParams)
 	return Result == nil or Result.Instance:IsDescendantOf(Character)
 end
 

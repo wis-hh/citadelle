@@ -6,6 +6,15 @@ local Game = require("@routes/AR2/Game")
 local States = Base.Flags
 
 return function(self)
+	-- A drawing object redraws on every property write, even one that changes nothing, so each is only written when
+	-- the value differs from what was written before.
+	local function Write(Object, Cache, Property, Value)
+		if Cache[Property] ~= Value then
+			Cache[Property] = Value
+			Object[Property] = Value
+		end
+	end
+
 	do --@ target line
 		local Line = Tracker.Drawing("Line", {
 			Visible = false,
@@ -13,6 +22,7 @@ return function(self)
 			Color = States["Combat/Silent/Line/Visible"].Color.Value,
 			Transparency = 1 - States["Combat/Silent/Line/Visible"].Color.Alpha,
 		})
+		local Cache = { Visible = false }
 
 		Tracker.Connection(RunService.RenderStepped:Connect(function()
 			local Toggle = States["Combat/Silent/Line/Visible"]
@@ -22,7 +32,7 @@ return function(self)
 			end
 
 			if not Part then
-				Line.Visible = false
+				Write(Line, Cache, "Visible", false)
 				return
 			end
 
@@ -38,9 +48,9 @@ return function(self)
 
 			Line.From = From
 			Line.To = Vector2.new(Point.X, Point.Y)
-			Line.Color = Toggle.Color.Value
-			Line.Transparency = 1 - Toggle.Color.Alpha
-			Line.Visible = OnScreen
+			Write(Line, Cache, "Color", Toggle.Color.Value)
+			Write(Line, Cache, "Transparency", 1 - Toggle.Color.Alpha)
+			Write(Line, Cache, "Visible", OnScreen)
 		end))
 	end
 
@@ -54,14 +64,22 @@ return function(self)
 			Transparency = 1 - States["Combat/Silent/FOV/Visible"].Color.Alpha,
 			Filled = false,
 		}) :: DrawingCircle
+		local Cache = {}
 
 		Tracker.Connection(RunService.RenderStepped:Connect(function()
-			Circle.Position = UserInputService:GetMouseLocation()
 			-- the circle only means something while the FOV limit is on
-			Circle.Visible = States["Combat/Silent/FOV/Visible"].Value and States["Combat/Silent/FOV/Enabled"].Value
-			Circle.Radius = States["Combat/Silent/FOV/Radius"].Value
-			Circle.Color = States["Combat/Silent/FOV/Visible"].Color.Value
-			Circle.Transparency = 1 - States["Combat/Silent/FOV/Visible"].Color.Alpha
+			local Visible = States["Combat/Silent/FOV/Visible"].Value and States["Combat/Silent/FOV/Enabled"].Value
+			Write(Circle, Cache, "Visible", Visible)
+
+			-- nothing about a hidden circle is kept up to date
+			if not Visible then
+				return
+			end
+
+			Circle.Position = UserInputService:GetMouseLocation()
+			Write(Circle, Cache, "Radius", States["Combat/Silent/FOV/Radius"].Value)
+			Write(Circle, Cache, "Color", States["Combat/Silent/FOV/Visible"].Color.Value)
+			Write(Circle, Cache, "Transparency", 1 - States["Combat/Silent/FOV/Visible"].Color.Alpha)
 		end))
 	end
 end

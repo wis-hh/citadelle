@@ -54,8 +54,18 @@ local HitParts = {
 	Closest = { Parts = Body, ClosestPart = true },
 }
 
--- the target silent aim would pick right now and the part of it to aim at, shared by the hook and the target line
-function Game.GetTarget()
+-- The target silent aim would pick right now and the part of it to aim at, shared by the hook and the target line.
+-- Looking is a pass over every player with the selection checks (a ray each, for Visible Only), so the answer is kept
+-- for a few frames for the things that ask every frame. A shot asks with Fresh and always gets a new one.
+local Kept, KeptAt = nil, -math.huge
+local KeepFor = 0.04
+
+function Game.GetTarget(Fresh)
+	local Now = os.clock()
+	if not Fresh and Kept and Now - KeptAt < KeepFor then
+		return Kept[1], Kept[2]
+	end
+
 	local Field = States["Combat/Silent/FOV/Enabled"].Value and States["Combat/Silent/FOV/Radius"].Value or nil
 	local Enabled = States["Combat/Selection/Checks"].Value
 	local Filters = Targeting.BuildFilters(Game.Checks, Enabled)
@@ -78,6 +88,7 @@ function Game.GetTarget()
 		ClosestPart = HitPart.ClosestPart,
 	})
 
+	Kept, KeptAt = { Target, Part }, Now
 	return Target, Part
 end
 

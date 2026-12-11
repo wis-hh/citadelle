@@ -85,20 +85,35 @@ return function(self)
 	end
 
 	-- post effects can sit in Lighting or the camera (the damage blur is made in Lighting and destroyed after)
-	local function ForEffects(Class, Callback)
-		for _, Holder in { Lighting, workspace.CurrentCamera } do
+	local function Disable(Effect)
+		Set(Effect, "Enabled", false)
+	end
+
+	-- the post effects the toggles turn off, found in one pass over Lighting and the camera instead of one pass each
+	local EffectFlags = {
+		BlurEffect = "World/NoBlur",
+		DepthOfFieldEffect = "World/NoBlur",
+		BloomEffect = "World/NoBloom",
+		SunRaysEffect = "World/NoSunRays",
+	}
+	local WaterEffects = { "WaterBlur", "UnderWater" }
+	local FieldNames = { "FP Camera FoV", "TP Camera FoV" }
+	local Holders = {}
+
+	local function DisableEffects()
+		Holders[1], Holders[2] = Lighting, workspace.CurrentCamera
+
+		for Index = 1, 2 do
+			local Holder = Holders[Index]
 			if Holder then
 				for _, Child in Holder:GetChildren() do
-					if Child:IsA(Class) then
-						Callback(Child)
+					local Flag = EffectFlags[Child.ClassName]
+					if Flag and States[Flag].Value then
+						Disable(Child)
 					end
 				end
 			end
 		end
-	end
-
-	local function Disable(Effect)
-		Set(Effect, "Enabled", false)
 	end
 
 	--@ custom time
@@ -190,9 +205,24 @@ return function(self)
 
 	--@ everything written over the game
 	RunService:BindToRenderStep("Citadelle Lighting", Enum.RenderPriority.Last.Value, function()
+		-- nothing on and nothing written by an earlier frame: the common case costs a few reads
+		if next(Overrides) == nil and not PinnedTime
+			and not States["World/Fullbright"].Value and not States["World/NoFog"].Value
+			and not States["World/NoShadows"].Value and not States["World/NoClouds"].Value
+			and not States["World/CustomTime"].Value and not States["World/SkyColor"].Value
+			and States["World/Saturation"].Value == 0 and not States["World/NoBlur"].Value
+			and not States["World/NoBloom"].Value and not States["World/NoSunRays"].Value
+			and not States["World/NoWater"].Value and not States["World/FOV/Enabled"].Value
+		then
+			return
+		end
+
 		Frame += 1
 
-		pcall(UpdateTime)
+		-- the pinned time is only read from the game when it matters: it is wanted, or it was pinned by this
+		if PinnedTime or States["World/CustomTime"].Value then
+			pcall(UpdateTime)
+		end
 
 		local Atmosphere = Lighting:FindFirstChildOfClass("Atmosphere")
 		local Correction = Lighting:FindFirstChild("ColorCorrection")
@@ -253,21 +283,12 @@ return function(self)
 			end)
 		end
 
-		if States["World/NoBlur"].Value then
-			ForEffects("BlurEffect", Disable)
-			ForEffects("DepthOfFieldEffect", Disable)
-		end
-
-		if States["World/NoBloom"].Value then
-			ForEffects("BloomEffect", Disable)
-		end
-
-		if States["World/NoSunRays"].Value then
-			ForEffects("SunRaysEffect", Disable)
+		if States["World/NoBlur"].Value or States["World/NoBloom"].Value or States["World/NoSunRays"].Value then
+			DisableEffects()
 		end
 
 		if States["World/NoWater"].Value then
-			for _, Name in { "WaterBlur", "UnderWater" } do
+			for _, Name in WaterEffects do
 				local Effect = Lighting:FindFirstChild(Name)
 				if Effect and Effect:IsA("PostEffect") then
 					Disable(Effect)
@@ -280,7 +301,7 @@ return function(self)
 		if States["World/FOV/Enabled"].Value then
 			local Amount = States["World/FOV/Amount"].Value
 
-			for _, Name in { "FP Camera FoV", "TP Camera FoV" } do
+			for _, Name in FieldNames do
 				local Config = UserSettings:GetSettingConfig(Name)
 				if type(Config) == "table" and type(Config.Value) == "number" then
 					Set(Config, "Value", Amount)
@@ -303,7 +324,65 @@ return function(self)
 	local Factor = 1
 	local Lent = nil
 
+	-- Mouse sensitivity while zoomed. The game lowers it when you aim down sights (Abstracts/Cameras/Character.lua,
+	-- getSensitivityModifier): "Camera Aim Sensitivity" times the narrowed field of view over the setting's, and only
+	-- while Character.Zooming (or binoculars) is on. The mouse turns the camera's Yaw and Pitch (the table Step holds as
+	-- an upvalue) from an input event, which runs between the end of one frame and the start of the next. So the angles
+	-- are noted when the frame is done, and at the start of the next the turn made in between is scaled down by the
+	-- same amount. When the game is already aiming it has scaled by the narrowed field of view itself, which includes
+	-- this zoom, so nothing more is done then.
+	local Angles, AnglesOf = nil, nil
+	local Noted = nil -- { Angles, Yaw, Pitch, Scale }
+
+	local function GetAngles()
+		local Camera = Cameras:GetCamera("Character")
+		if not Camera or Cameras:GetCurrent() ~= Camera then
+			return nil
+		end
+
+		if Camera.Step ~= AnglesOf then
+			AnglesOf, Angles = Camera.Step, nil
+
+			for _, Value in debug.getupvalues(Camera.Step) do
+				if type(Value) == "table" and type(rawget(Value, "Pitch")) == "number" and type(rawget(Value, "Yaw")) == "number" then
+					Angles = Value
+					break
+				end
+			end
+		end
+
+		return Angles, Camera
+	end
+
+	local function ZoomedSensitivity(Camera, Zoomed)
+		local Ok, Scale = pcall(function()
+			local Aim = (UserSettings:GetSetting("Camera Aim Sensitivity") or 75) / 100
+			local Setting = if Camera.FirstPerson then UserSettings:GetSetting("FP Camera FoV") or 75 else UserSettings:GetSetting("TP Camera FoV") or 70
+			local Ratio = math.clamp(math.tan(math.rad(Zoomed) / 2) / math.tan(math.rad(Setting) / 2), 0, 1)
+
+			return Aim * Ratio
+		end)
+
+		return if Ok then Scale else 1 / Factor
+	end
+
 	RunService:BindToRenderStep("Citadelle Zoom Restore", Enum.RenderPriority.First.Value, function()
+		if Noted then
+			local Note = Noted
+			Noted = nil
+
+			local Table = GetAngles()
+			if Table == Note[1] then
+				local Yaw, Pitch = Table.Yaw - Note[2], Table.Pitch - Note[3]
+
+				-- a snap (the game or another feature setting the angles) is not a mouse move, and is left alone
+				if (Yaw ~= 0 or Pitch ~= 0) and math.abs(Yaw) < 1 and math.abs(Pitch) < 1 then
+					Table.Yaw = Note[2] + Yaw * Note[4]
+					Table.Pitch = Note[3] + Pitch * Note[4]
+				end
+			end
+		end
+
 		if Lent then
 			Lent.Camera.FieldOfView = Lent.FieldOfView
 			Lent = nil
@@ -324,6 +403,18 @@ return function(self)
 			Lent = { Camera = Camera, FieldOfView = Camera.FieldOfView }
 			Game.ZoomReal = Camera.FieldOfView
 			Camera.FieldOfView = math.deg(2 * math.atan(math.tan(math.rad(Camera.FieldOfView) / 2) / Factor))
+
+			-- note the angles for the next frame's mouse turn, unless the game is aiming and scales it itself
+			local Current = Game.Classes.Players.get()
+			local Character = Current and Current.Character
+			local Aiming = Character and (Character.Zooming or (Character.BinocularsEnabled or "") ~= "")
+
+			if not Aiming then
+				local Table, View = GetAngles()
+				if Table then
+					Noted = { Table, Table.Yaw, Table.Pitch, ZoomedSensitivity(View, Camera.FieldOfView) }
+				end
+			end
 		end
 	end)
 
@@ -335,6 +426,7 @@ return function(self)
 			Lent.Camera.FieldOfView = Lent.FieldOfView
 			Lent = nil
 		end
+		Noted = nil
 		Game.ZoomReal = nil
 	end)
 

@@ -176,26 +176,25 @@ return function(self)
 		end
 	end
 
+	-- the direction each corner's two lines run in, made once
+	local CornerAcross = { Vector2.new(1, 0), Vector2.new(-1, 0), Vector2.new(1, 0), Vector2.new(-1, 0) }
+	local CornerDown = { Vector2.new(0, 1), Vector2.new(0, 1), Vector2.new(0, -1), Vector2.new(0, -1) }
+
 	local function DrawBox(Left, Top, Right, Bottom, Color, Opacity, Style)
 		local Width, Height = Right - Left, Bottom - Top
 
 		if Style == "Corners" then
 			local Length = math.max(math.floor(math.min(Width, Height) * 0.25), 3)
-			local Corners = {
-				{ Vector2.new(Left, Top), Vector2.new(1, 0), Vector2.new(0, 1) },
-				{ Vector2.new(Right, Top), Vector2.new(-1, 0), Vector2.new(0, 1) },
-				{ Vector2.new(Left, Bottom), Vector2.new(1, 0), Vector2.new(0, -1) },
-				{ Vector2.new(Right, Bottom), Vector2.new(-1, 0), Vector2.new(0, -1) },
-			}
-
-			for _, Corner in Corners do
-				local Point, Across, Down = Corner[1], Corner[2], Corner[3]
+			for Index = 1, 4 do
+				local Point = Vector2.new(if Index % 2 == 0 then Right else Left, if Index > 2 then Bottom else Top)
+				local Across, Down = CornerAcross[Index], CornerDown[Index]
 				Push("Line", Point - Across, Point + Across * (Length + 1), Black, Opacity * 0.8, 3)
 				Push("Line", Point - Down, Point + Down * (Length + 1), Black, Opacity * 0.8, 3)
 			end
 
-			for _, Corner in Corners do
-				local Point, Across, Down = Corner[1], Corner[2], Corner[3]
+			for Index = 1, 4 do
+				local Point = Vector2.new(if Index % 2 == 0 then Right else Left, if Index > 2 then Bottom else Top)
+				local Across, Down = CornerAcross[Index], CornerDown[Index]
 				Push("Line", Point, Point + Across * Length, Color, Opacity, 1)
 				Push("Line", Point, Point + Down * Length, Color, Opacity, 1)
 			end
@@ -242,6 +241,44 @@ return function(self)
 		if Settings.Distance then
 			DrawText(string.format("%d studs", math.round(Distance)), Vector2.new(Middle, Bottom + 2), White, 1, Settings)
 		end
+	end
+
+	-- Model:GetBoundingBox walks every part of the model, and a vehicle has hundreds, so it was the most expensive thing
+	-- in the frame. The box is measured once a second and in between it is carried along by the primary part (the
+	-- shape of a vehicle does not change, its position does). One without a primary part is measured more often.
+	local Boxes = setmetatable({}, { __mode = "k" })
+
+	local function BoxOf(Model, Now)
+		local Cached = Boxes[Model]
+		local Primary = Model.PrimaryPart
+
+		if Cached and Now < Cached.Until then
+			if Cached.Offset and Primary and Primary.Parent then
+				return Primary.CFrame * Cached.Offset, Cached.Size
+			elseif not Cached.Offset then
+				return Cached.Frame, Cached.Size
+			end
+		end
+
+		local Frame, Size = Model:GetBoundingBox()
+
+		if Cached then
+			table.clear(Cached)
+		else
+			Cached = {}
+			Boxes[Model] = Cached
+		end
+
+		Cached.Size = Size
+		if Primary and Primary.Parent then
+			Cached.Offset = Primary.CFrame:ToObjectSpace(Frame)
+			Cached.Until = Now + 1
+		else
+			Cached.Frame = Frame
+			Cached.Until = Now + 0.2
+		end
+
+		return Frame, Size
 	end
 
 	--// Every frame
@@ -300,13 +337,14 @@ return function(self)
 
 		local Mine = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
 		local Origin = if Mine then Mine.Position else Camera.CFrame.Position
+		local Now = os.clock()
 
 		-- every vehicle in range, the rest is never projected
 		table.clear(Candidates)
 
 		for _, Model in Folder:GetChildren() do
 			if Model:IsA("Model") then
-				local Frame, Size = Model:GetBoundingBox()
+				local Frame, Size = BoxOf(Model, Now)
 				local Distance = (Frame.Position - Origin).Magnitude
 
 				if Distance <= MaxDistance then

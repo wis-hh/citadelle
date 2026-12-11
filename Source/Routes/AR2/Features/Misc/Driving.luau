@@ -14,7 +14,9 @@ local States = Base.Flags
 --    SteerAngle, less and less between FullSteeringUntil and NoSteeringAfter. Config is the vehicle's own module, so
 --    changing it changes only that vehicle, on this client.
 --  * The client's mover check (Classes/Characters.lua) only looks inside your character, but nothing is added to the
---    vehicle either: fly and upright set velocities on parts this client already simulates.
+--    vehicle either. Upright sets a spin on a part this client already simulates. Fly gives the vehicle no speed at
+--    all: before each physics step its assemblies are moved by their CFrames, and after it they are put where they
+--    were placed with their velocities at zero, so the game only ever sees a vehicle that is standing still.
 -- Everything here needs you in the driver's seat with the controller made, because without ownership the server
 -- simulates the vehicle and changes here would do nothing.
 
@@ -59,6 +61,23 @@ local function TurnToward(Seat, Goal, Rate)
 	return Axis.Unit * Angle * Rate
 end
 
+-- the turn toward Goal that fits in one step, as a CFrame that rotates about the seat. Rate is how fast the gap closes
+-- (per second), Limit the most it may turn in a second.
+local function TurnAbout(Seat, Goal, Rate, Delta, Limit)
+	local Axis, Angle = (Goal.Rotation * Seat.CFrame.Rotation:Inverse()):ToAxisAngle()
+	if Angle ~= Angle or Axis.Magnitude < 1e-3 then
+		return CFrame.identity
+	end
+
+	local Step = Angle * (1 - math.exp(-Rate * Delta))
+	if Limit then
+		Step = math.min(Step, Limit * Delta)
+	end
+
+	local Centre = Seat.Position
+	return CFrame.new(Centre) * CFrame.fromAxisAngle(Axis.Unit, Step) * CFrame.new(-Centre)
+end
+
 return function(self)
 	--// Roots
 	-- the body and each wheel are separate assemblies held together by constraints, so fly moves every one of them
@@ -83,6 +102,40 @@ return function(self)
 
 		return Roots
 	end
+
+	--// Placing
+	-- Fly moves the vehicle by its CFrames, never by a velocity. Every assembly is moved (turned about the seat, then
+	-- shifted) with its velocities at zero, and where each one was put is kept. After the physics step, which drifts it
+	-- (gravity, the springs) and gives it speed, each is put back there and the velocities are zero again, so the vehicle
+	-- has no momentum before the step or after it, and nothing the game or the server reads says it moves.
+	local Placed = {}
+
+	local function Place(Controller, Offset, Turn)
+		table.clear(Placed)
+		local Transform = CFrame.new(Offset) * Turn
+
+		for _, Root in GetRoots(Controller) do
+			Root.AssemblyLinearVelocity = Vector3.zero
+			Root.AssemblyAngularVelocity = Vector3.zero
+			Root.CFrame = Transform * Root.CFrame
+			Placed[Root] = Root.CFrame
+		end
+	end
+
+	Tracker.Connection(RunService.PostSimulation:Connect(function()
+		if next(Placed) == nil then
+			return
+		end
+
+		for Root, At in Placed do
+			if Root.Parent then
+				Root.CFrame = At
+				Root.AssemblyLinearVelocity = Vector3.zero
+				Root.AssemblyAngularVelocity = Vector3.zero
+			end
+		end
+		table.clear(Placed)
+	end))
 
 	--// Handling
 	-- Each change is worked out from the value the vehicle came with, kept the first time it is changed, so moving a
@@ -160,6 +213,26 @@ return function(self)
 			end
 		end
 
+		-- the game multiplies the wheel's friction by the ground's, and Roblox takes no more than 2 of it: beyond that the
+		-- game's own code warns every frame (VehicleControler) and clamps it. So the wheel's friction is held at what the
+		-- best ground it can meet allows, the same grip with no warnings.
+		if type(Physics.Wheels) == "table" then
+			local Worst = 1
+			if type(Grips) == "table" then
+				for _, Entry in Grips do
+					if type(Entry) == "table" and type(Entry.Friction) == "number" then
+						Worst = math.max(Worst, Entry.Friction)
+					end
+				end
+			end
+
+			for _, Wheel in Physics.Wheels do
+				if type(Wheel) == "table" and type(Wheel.Friction) == "number" and Wheel.Friction * Worst > 2 then
+					Set(Wheel, "Friction", 2 / Worst)
+				end
+			end
+		end
+
 		-- the drive motors' strength, which is how fast the vehicle gets up to speed and climbs hills
 		local Torque = States["Misc/Vehicle/Torque"].Value
 		for _, Wheel in Controller.Wheels:GetChildren() do
@@ -213,17 +286,30 @@ return function(self)
 	-- damage), and it cannot be read from here, so this only keeps flight from doing the things that wreck a vehicle in
 	-- any physics game: changing speed in a single step, being pushed into a wall or the ground every step, spinning
 	-- hard, and dropping from the sky at full speed when fly is turned off.
-	--  * The speed asked for is approached at Acceleration, and slowed at Braking, instead of being set outright.
+	--  * The speed asked for is approached over Ramp Time, instead of being set outright. This holds in both modes: the
+	--    server's damage to the engine came at a sudden stop from a very high speed (609 st/s to 0), and it can only see
+	--    positions, so how fast they change is what it judges.
 	--  * Each step a box the size of the vehicle is cast ahead along its movement. The closer an obstacle is, the more
 	--    of the speed into it is taken away, so it slows to a stop in front of it and slides along it.
 	--  * Turning is limited to MaxSpin radians a second.
 	--  * Turning fly off keeps the vehicle held and lowers it at LandSpeed until the ground is within a few studs.
-	local Acceleration, Braking = 90, 140 -- studs per second, each second
+	local MinRate = 60 -- studs per second, each second: the slowest the speed is changed, whatever the ramp time says
+
+	-- one step from the speed the vehicle has to the one asked for: the whole top speed takes Ramp Time seconds
+	local function Approach(Current, Goal, Delta)
+		local Rate = math.max(MinRate, States["Misc/Vehicle/Fly/Speed"].Value / States["Misc/Vehicle/Fly/Ramp"].Value)
+		local Difference = Goal - Current
+		local Limit = Rate * Delta
+
+		return if Difference.Magnitude <= Limit then Goal else Current + Difference.Unit * Limit
+	end
 	local LandSpeed, MaxSpin = 10, 2.5
 	local Flight, WasFlying, Landing, LandingSince = Vector3.zero, false, false, 0
 
 	local CastParams = RaycastParams.new()
 	CastParams.FilterType = Enum.RaycastFilterType.Exclude
+
+	local BoxOf, BoxUntil, BoxSize, BoxOffset = nil, 0, Vector3.zero, CFrame.identity
 
 	-- a box the size of the vehicle moved by Direction, the first thing it would hit
 	local function Cast(Controller, Direction)
@@ -233,14 +319,66 @@ return function(self)
 		CastParams.FilterDescendantsInstances = { Controller.Instance, Character and Character.Instance or nil }
 		CastParams.CollisionGroup = Controller.DriverSeat.CollisionGroup
 
-		local Frame, Size = Controller.Instance:GetBoundingBox()
-		local Ok, Result = pcall(workspace.Blockcast, workspace, Frame, Size, Direction, CastParams)
+		-- the box is measured every couple of seconds (it walks every part) and carried along by the model's pivot
+		local Model = Controller.Instance
+		local Pivot = Model:GetPivot()
+		local Now = os.clock()
+
+		if BoxOf ~= Model or Now > BoxUntil then
+			local Frame, Size = Model:GetBoundingBox()
+			BoxOf, BoxUntil, BoxSize, BoxOffset = Model, Now + 2, Size, Pivot:ToObjectSpace(Frame)
+		end
+
+		local Ok, Result = pcall(workspace.Blockcast, workspace, Pivot * BoxOffset, BoxSize, Direction, CastParams)
 
 		return if Ok then Result else nil
 	end
 
+	-- The height limit: how far above the ground the vehicle may be taken. The ground is the first thing below the seat
+	-- (looked for ten times a second, a vehicle has no need for more). Up is taken away as the limit comes near, and
+	-- above it the vehicle is brought gently back down. Nothing in the game's client limits height, so whether the server
+	-- minds is only a guess, and this is how to find out.
+	local GroundY, GroundAt, GroundOf = nil, 0, nil
+	local GroundParams = RaycastParams.new()
+	GroundParams.FilterType = Enum.RaycastFilterType.Exclude
+
+	local function LimitHeight(Controller, Move)
+		local Toggle = States["Misc/Vehicle/Fly/Limit"]
+		if not Toggle or not Toggle.Value then
+			return Move
+		end
+
+		local Seat = Controller.DriverSeat
+		local Now = os.clock()
+
+		if GroundOf ~= Controller.Instance or Now - GroundAt > 0.1 then
+			local Current = Game.Classes.Players.get()
+			local Character = Current and Current.Character
+
+			GroundParams.FilterDescendantsInstances = { Controller.Instance, Character and Character.Instance or nil }
+			local Hit = workspace:Raycast(Seat.Position, Vector3.new(0, -3000, 0), GroundParams)
+			GroundY, GroundAt, GroundOf = if Hit then Hit.Position.Y else nil, Now, Controller.Instance
+		end
+
+		if not GroundY then
+			return Move
+		end
+
+		local Limit = States["Misc/Vehicle/Fly/Height"].Value
+		local Height = Seat.Position.Y - GroundY
+		local Over = Height - Limit
+
+		if Over > 2 then
+			return Vector3.new(Move.X, math.min(Move.Y, -math.min(Over, LandSpeed)), Move.Z)
+		elseif Move.Y > 0 then
+			return Vector3.new(Move.X, Move.Y * math.clamp(-Over / 5, 0, 1), Move.Z)
+		end
+
+		return Move
+	end
+
 	-- the keys pressed as a velocity, and where the camera looks
-	local function Wanted()
+	local function Wanted(Cap)
 		local Camera = workspace.CurrentCamera
 		local Look, Right = Camera.CFrame.LookVector, Camera.CFrame.RightVector
 		local Move = Vector3.zero
@@ -253,42 +391,156 @@ return function(self)
 		if KeyDown(Enum.KeyCode.LeftControl) then Move -= Vector3.yAxis end
 
 		if Move.Magnitude > 0 then
-			Move = Move.Unit * States["Misc/Vehicle/Fly/Speed"].Value
+			local Speed = States["Misc/Vehicle/Fly/Speed"].Value
+			Move = Move.Unit * (if Cap then math.min(Speed, Cap) else Speed)
 		end
 
 		return Move, Look
 	end
 
-	-- the vehicle's own Health attribute (current, most), the server's word for how hurt it is. A drop while flying is
-	-- told, with what the vehicle was doing, so what is still hurting it can be seen.
-	local HealthOf, HealthWas, HealthTold = nil, nil, 0
+	--// What hurts it
+	-- The game never reports vehicle damage. Every part that matters (the body, the engine, the fuel tank, each wheel)
+	-- carries a Health attribute the server sets, a Vector2 of what is left and the most, and the server decides what
+	-- hurts it from what it can see of the vehicle. So each of them is watched, and when one drops while flying (or
+	-- landing) what the server could see in the last second is told: which part, how fast it was going by its
+	-- position, how sharply that changed, how high above the ground, and what it was inside of.
+	local Parts, PartsFor, PartsAt = {}, nil, 0 -- part -> its health when last looked at
+	local Trail, TrailAt = {}, 0 -- { time, position } for the last second or so
+	local HealthTold = 0
 
-	Tracker.Connection(RunService.Heartbeat:Connect(function()
-		local Controller = GetDriven()
-		local Part = Controller and Controller.Instance.PrimaryPart
-		local Health = Part and Part:GetAttribute("Health")
+	local function Describe(Part)
+		local Parent = Part.Parent
+		if Parent and Parent ~= PartsFor and Parent:IsA("Model") then
+			return `{Parent.Name}/{Part.Name}`
+		end
+		return Part.Name
+	end
 
-		if typeof(Health) ~= "Vector2" then
-			HealthOf, HealthWas = nil, nil
+	local function Speeds()
+		local Peak, Sharpest, Last, LastTime = 0, 0, nil, nil
+		local Previous = 0
+
+		for Index = 2, #Trail do
+			local From, To = Trail[Index - 1], Trail[Index]
+			local Step = To[1] - From[1]
+
+			if Step > 1e-3 then
+				local Speed = (To[2] - From[2]).Magnitude / Step
+				Peak = math.max(Peak, Speed)
+				if Index > 2 then
+					Sharpest = math.max(Sharpest, math.abs(Speed - Previous) / Step)
+				end
+				Previous = Speed
+			end
+		end
+
+		return Peak, Sharpest, Previous
+	end
+
+	local function Report(Controller, Part, Was, Now)
+		local Seat = Controller.DriverSeat
+		local Peak, Sharpest, Current = Speeds()
+
+		-- how far the ground is below, and what the vehicle is overlapping
+		local Params = RaycastParams.new()
+		Params.FilterType = Enum.RaycastFilterType.Exclude
+		Params.FilterDescendantsInstances = { Controller.Instance }
+		local Ground = workspace:Raycast(Seat.Position, Vector3.new(0, -2000, 0), Params)
+		local Height = if Ground then math.round(Seat.Position.Y - Ground.Position.Y) else nil
+
+		local Inside = {}
+		if BoxOf == Controller.Instance then
+			local Found = workspace:GetPartBoundsInBox(Controller.Instance:GetPivot() * BoxOffset, BoxSize * 0.9, Params)
+			for _, Other in Found do
+				if #Inside < 4 then
+					table.insert(Inside, Other.Name)
+				end
+			end
+		end
+
+		local Text = string.format(
+			"Vehicle %s lost %d (%d left)  |  %d st/s, %s up, %s, set %d st/s%s",
+			Describe(Part), math.round(Was - Now), math.round(Now), math.round(Current),
+			if Height then tostring(Height) else "no ground", if #Inside > 0 then "inside " .. table.concat(Inside, ", ") else "clear",
+			States["Misc/Vehicle/Fly/Speed"].Value, if States["Misc/Vehicle/Fly/Safe"].Value then ", safe" else ", unsafe"
+		)
+
+		warn(`[Citadelle] {Text}  |  peak {math.round(Peak)} st/s, fly {if WasFlying then "on" else "off"}, landing {tostring(Landing)}`)
+		Base.Notify({ Text = Text, Icon = "info" })
+	end
+
+	-- A hit while flying is the server's sign that something it sees is wrong, and the hits are small and come one after
+	-- another, so there is time to act on the first. The height limit is lowered by a third (never under 5 studs, and
+	-- no more often than every few seconds) and the vehicle is brought down to it, which finds a height the server
+	-- takes, if there is one, without anyone having to guess it.
+	local LoweredAt = 0
+
+	local function LowerHeight()
+		local Toggle, Slider = States["Misc/Vehicle/Fly/LowerOnHit"], States["Misc/Vehicle/Fly/Height"]
+		local Now = os.clock()
+
+		if not Toggle or not Toggle.Value or not States["Misc/Vehicle/Fly/Enabled"].Value or Now - LoweredAt < 4 then
 			return
 		end
 
-		if HealthOf == Part and HealthWas and Health.X < HealthWas - 0.5 and (WasFlying or Landing)
-			and os.clock() - HealthTold > 2
-		then
-			HealthTold = os.clock()
-			local Velocity = Part.AssemblyLinearVelocity
+		local Current = Slider.Value
+		local Lowered = math.max(5, math.floor(Current * 0.67))
 
-			Base.Notify({
-				Text = string.format(
-					"Vehicle lost %d health (%d left)  |  %d st/s, %d up",
-					math.round(HealthWas - Health.X), math.round(Health.X), math.round(Velocity.Magnitude), math.round(Velocity.Y)
-				),
-				Icon = "info",
-			})
+		if Lowered < Current then
+			LoweredAt = Now
+			States["Misc/Vehicle/Fly/Limit"]:Set(true)
+			Slider:Set(Lowered)
+			Base.Notify(`Hurt in the air: height limit lowered to {Lowered} st.`, "info")
+		end
+	end
+
+	Tracker.Connection(RunService.Heartbeat:Connect(function()
+		local Controller = GetDriven()
+
+		if not Controller or not (WasFlying or Landing or States["Misc/Vehicle/Fly/Enabled"].Value) then
+			PartsFor = nil
+			table.clear(Parts)
+			table.clear(Trail)
+			return
 		end
 
-		HealthOf, HealthWas = Part, Health.X
+		local Now = os.clock()
+		local Seat = Controller.DriverSeat
+
+		-- the position as the server sees it, a second of it
+		table.insert(Trail, { Now, Seat.Position })
+		while #Trail > 2 and Now - Trail[1][1] > 1 do
+			table.remove(Trail, 1)
+		end
+
+		-- the parts with a health, looked for again now and then (a vehicle has hundreds of parts)
+		if PartsFor ~= Controller.Instance or Now - PartsAt > 3 then
+			if PartsFor ~= Controller.Instance then
+				table.clear(Parts)
+			end
+			PartsFor, PartsAt = Controller.Instance, Now
+
+			for _, Part in Controller.Instance:GetDescendants() do
+				if Part:IsA("BasePart") and typeof(Part:GetAttribute("Health")) == "Vector2" and not Parts[Part] then
+					Parts[Part] = Part:GetAttribute("Health").X
+				end
+			end
+		end
+
+		for Part, Was in Parts do
+			local Health = Part.Parent and Part:GetAttribute("Health")
+
+			if not Part.Parent then
+				Parts[Part] = nil
+			elseif typeof(Health) == "Vector2" then
+				if Health.X < Was - 0.5 and (WasFlying or Landing) and Now - HealthTold > 0.5 then
+					HealthTold = Now
+					Report(Controller, Part, Was, Health.X)
+					LowerHeight()
+				end
+				Parts[Part] = Health.X
+			end
+		end
 	end))
 
 	Tracker.Connection(RunService.PreSimulation:Connect(function(Delta)
@@ -314,19 +566,21 @@ return function(self)
 
 		if Flying and not Safe then
 			local Move, Look = Wanted()
-			local Velocity = Move + Vector3.new(0, workspace.Gravity * (Delta or FlyStep), 0)
+			Move = LimitHeight(Controller, Move)
+			Delta = Delta or FlyStep
 
-			for _, Root in GetRoots(Controller) do
-				Root.AssemblyLinearVelocity = Velocity
+			if not WasFlying then
+				Flight = Seat.AssemblyLinearVelocity
 			end
+			Flight = Approach(Flight, Move, Delta)
 
-			Seat.AssemblyAngularVelocity = TurnToward(Seat, SeatGoal(Seat, Look), 8)
+			Place(Controller, Flight * Delta, TurnAbout(Seat, SeatGoal(Seat, Look), 8, Delta))
 			WasFlying, Landing = true, false
 			return
 		end
 
 		-- fly was just turned off: hold the vehicle and bring it down
-		if WasFlying and not Flying and Safe then
+		if WasFlying and not Flying then
 			Landing, LandingSince = true, os.clock()
 		end
 		-- fly was just turned on: start from the speed it already has, so nothing jumps
@@ -343,12 +597,12 @@ return function(self)
 			if Landing then
 				Move = Vector3.new(0, -LandSpeed, 0)
 				Look = Seat.CFrame.LookVector
+			else
+				Move = LimitHeight(Controller, Move)
 			end
 
 			-- towards the speed asked for, never straight to it
-			local Difference = Move - Flight
-			local Limit = (if Move.Magnitude < Flight.Magnitude then Braking else Acceleration) * Delta
-			Flight = if Difference.Magnitude <= Limit then Move else Flight + Difference.Unit * Limit
+			Flight = Approach(Flight, Move, Delta)
 
 			-- the closer something ahead is, the more of the speed into it goes
 			local Speed = Flight.Magnitude
@@ -366,13 +620,7 @@ return function(self)
 				end
 			end
 
-			local Velocity = Flight + Vector3.new(0, workspace.Gravity * Delta, 0)
-			for _, Root in GetRoots(Controller) do
-				Root.AssemblyLinearVelocity = Velocity
-			end
-
-			local Spin = TurnToward(Seat, SeatGoal(Seat, Look), 8)
-			Seat.AssemblyAngularVelocity = if Spin.Magnitude > MaxSpin then Spin.Unit * MaxSpin else Spin
+			Place(Controller, Flight * Delta, TurnAbout(Seat, SeatGoal(Seat, Look), 8, Delta, MaxSpin))
 
 			-- on the way down: let go once the ground is a few studs below, or after a long time with none
 			if Landing and (Cast(Controller, Vector3.new(0, -3, 0)) or os.clock() - LandingSince > 25) then

@@ -83,8 +83,34 @@ return function(self)
 		return Model.Parent ~= nil and (not Humanoid or Humanoid.Health > 0)
 	end
 
-	-- FOV is the circle around the mouse to pick from, camera aim's own setting unless given
+	-- FOV is the circle around the mouse to pick from, camera aim's own setting unless given. A pass is a look at every
+	-- player with the selection checks, and the aim step, its drawing and autoshoot all ask in the same frame, so an
+	-- answer is kept for a couple of frames per circle size. The part is read live, so what is aimed at never lags.
+	local Looked = {}
+	local LookKeep = 0.04
+	local Search
+
 	local function Select(FOV)
+		local Key = FOV or false
+		local Last = Looked[Key]
+		local Now = os.clock()
+
+		if Last and Now - Last.At < LookKeep then
+			return Last.Target, Last.Part
+		end
+
+		local Target, Part = Search(FOV)
+
+		if not Last then
+			Last = {}
+			Looked[Key] = Last
+		end
+		Last.At, Last.Target, Last.Part = Now, Target, Part
+
+		return Target, Part
+	end
+
+	function Search(FOV)
 		local Enabled = States["Combat/Selection/Checks"].Value
 		local Priority = States["Combat/Selection/Target"].Value
 		local HitPart = HitParts[States["Combat/Silent/Part"].Value] or HitParts.Head

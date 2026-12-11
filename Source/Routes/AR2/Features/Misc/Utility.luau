@@ -237,7 +237,10 @@ return function(self)
 	Tracker.NewThread(function()
 		while true do
 			for _, Player in Players:GetPlayers() do
-				task.spawn(LookAt, Player)
+				-- someone already looked up is not worth a thread; failed ones wait out RetryAfter inside LookAt
+				if not Resolved[Player] and Player ~= LocalPlayer then
+					task.spawn(LookAt, Player)
+				end
 			end
 			Announce()
 			task.wait(1)
@@ -317,6 +320,41 @@ return function(self)
 		if DeathScreen.Start ~= OriginalStart then
 			DeathScreen.Start = OriginalStart
 		end
+	end)
+
+	--// Fix respawn screen
+	-- Classes/Players.playButtonPress covers the screen with the Fade interface ("Loading character...") and then waits,
+	-- with no limit, for the character to be added. When the server never answers "Spawn In Character", or the character
+	-- model never reaches this client (the "Load Character" handler waits for it just as long), the cover stays up for
+	-- good. This takes the cover and its text away. With a character in the world that is all there is to do. Without one
+	-- the game's own Home menu is opened, with its Play button pointed at the same spawn, so the spawn can be asked for again.
+	-- If the server then still does not place you, nothing on this side can: that is its call.
+	Game.FixRespawn = function()
+		pcall(function() Game.Interface.Fade:SetText("") end)
+		pcall(function() Game.Interface.Fade:Fade(1, 0.3) end)
+
+		local Current = Game.Classes.Players.get()
+
+		if Current and Current.Character then
+			pcall(function() Game.Libraries.Cameras:SetCurrent("Character") end)
+			Notify("You are in the world. The loading screen is cleared.", "info")
+			return
+		end
+
+		local Ok, Error = pcall(function()
+			Game.Interface.MainMenu:Start("Home", Game.Classes.Players.playButtonPress)
+		end)
+
+		if Ok then
+			Notify("No character yet. Press Play to spawn again.", "info")
+		else
+			warn("[Citadelle] fix respawn screen:", Error)
+			Notify("The loading screen is cleared, but the menu would not open.", "info")
+		end
+	end
+
+	Base.OnCleanup(function()
+		Game.FixRespawn = nil
 	end)
 
 	-- the corpse camera ends once (now - StartTime) / Length reaches 1, Length being 10 seconds, or 1 with QuickRespawn

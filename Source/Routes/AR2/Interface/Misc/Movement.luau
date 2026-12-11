@@ -90,6 +90,32 @@ return function(self)
 			Flag = "Misc/Float/FallSpeed",
 			DependsOn = SlowFall,
 		})
+
+		Section:Toggle({
+			Name = "Infinite Jump",
+			Default = false,
+			Keybind = false,
+			KeybindName = "Infinite Jump",
+			Description = "Jump again in the air with Space, as often as you like. The server may notice a jump from the air.",
+			Flag = "Misc/InfiniteJump/Enabled",
+		})
+
+		local NoFall = Section:Toggle({
+			Name = "No Fall Damage",
+			Default = false,
+			Description = "Slows every fall down as the ground gets near, so you land at a walking pace. Works only if the server judges the speed you land at, not the height you fell from.",
+			Flag = "Misc/NoFall/Enabled",
+		})
+		Section:Slider({
+			Name = "Landing Speed",
+			Min = 2,
+			Max = 30,
+			Default = 10,
+			Suffix = " st/s",
+			Tooltip = "How fast you hit the ground. A lower number is gentler.",
+			Flag = "Misc/NoFall/Landing",
+			DependsOn = NoFall,
+		})
 	end
 
 	--@ spin bot
@@ -101,7 +127,7 @@ return function(self)
 			Default = false,
 			Keybind = false,
 			KeybindName = "Spin Bot",
-			Description = "Spins your character on the spot. Other players see it, you do not. Mostly for show, and the server may notice.",
+			Description = "Spins your character on the spot, and turns the look direction your client reports. Whether the server shows it to others is its call, and it may notice.",
 			Flag = "Misc/Spin/Enabled",
 		})
 		Section:Slider({
@@ -158,6 +184,98 @@ return function(self)
 		})
 	end
 
+	--@ vehicle teleport
+	do
+		local Section = Tab:Section({
+			Name = "Teleport To Vehicle",
+			Icon = "globe",
+			Side = 2,
+			Description = "Takes you to a vehicle, next to its driver's seat",
+		})
+
+		local Names = {}
+		for _, Entry in (if Game.Teleport then Game.Teleport.Vehicles() else {}) do
+			table.insert(Names, Entry.Label)
+		end
+
+		local Chosen = Section:Dropdown({
+			Name = "Vehicle",
+			Options = Names,
+			Default = Names[1],
+			Empty = "No vehicles found",
+			Multi = false,
+			NoSave = true,
+			MaxRows = 8,
+			Tooltip = "Every vehicle in the world. The list refreshes while the menu is open.",
+		})
+		Game.VehicleDropdown = Chosen
+
+		local function Pick()
+			if not Game.Teleport then
+				return nil
+			end
+
+			for _, Entry in Game.Teleport.Vehicles() do
+				if Entry.Label == Chosen.Value then
+					return Entry.Model
+				end
+			end
+
+			Base.Notify("Pick a vehicle first.", "info")
+			return nil
+		end
+
+		Section:Button({
+			Name = "Teleport To Vehicle",
+			Tooltip = "Straight there with the game's own teleport. A jump this far is one the server may refuse.",
+			Callback = function()
+				local Model = Pick()
+				if Model then
+					Game.Teleport.VisitVehicle(Model, true)
+				end
+			end,
+		})
+		Section:Button({
+			Name = "Teleport To Nearest Vehicle",
+			Callback = function()
+				local Model = if Game.Teleport then Game.Teleport.NearestVehicle() else nil
+
+				if Model then
+					Game.Teleport.VisitVehicle(Model, true)
+				else
+					Base.Notify("No vehicles found.", "info")
+				end
+			end,
+		})
+		Section:Button({
+			Name = "Kill And Teleport To Vehicle",
+			Tooltip = "Kills you first, then you spawn at the vehicle. A jump right after a spawn is the one the server does not fight. You lose what you carry.",
+			Callback = function()
+				local Model = Pick()
+				if not Model then
+					return
+				end
+
+				Base.Window:Dialog({
+					Title = "Teleport To Vehicle",
+					Text = "This kills you first (it keeps trying until the fall counts), and you lose what you carry. "
+						.. "Once you have respawned you are taken to the vehicle.",
+					Confirm = "Kill And Teleport",
+					Cancel = "Cancel",
+					Callback = function(Accepted)
+						if Accepted and Game.Teleport then
+							Game.Teleport.VisitVehicle(Model, false)
+						end
+					end,
+				})
+			end,
+		})
+
+		Base.OnCleanup(function()
+			Game.VehicleDropdown = nil
+		end)
+	end
+
 	--@ respawn
 	do
 		local Section = Tab:Section({ Name = "Respawn", Icon = "reset", Side = 1 })
@@ -177,6 +295,16 @@ return function(self)
 			Suffix = " s",
 			Tooltip = "How long the camera stays on your body before you respawn. The game's own is 10 seconds.",
 			Flag = "Misc/FastRespawn/Delay",
+		})
+
+		Section:Button({
+			Name = "Fix Respawn Screen",
+			Tooltip = "For when you are stuck on the loading screen after dying. Clears it, and if you have no character, opens the Play menu so you can spawn again.",
+			Callback = function()
+				if Game.FixRespawn then
+					Game.FixRespawn()
+				end
+			end,
 		})
 
 		Section:Toggle({

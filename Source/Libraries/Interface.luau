@@ -323,6 +323,7 @@ local LoopTime, LoopFrames = 0, 0 -- time spent in the frame loop, read by Bloss
 local FrameSplit = { Idle = { 0, 0, 0 }, Held = { 0, 0, 0 }, Drag = { 0, 0, 0 } }
 -- How many drags are running (window, section, slider, picker...). Read with Window:IsDragging().
 local DragDepth = 0
+local StatsWanted = false -- set by the first Blossom.Stats call
 local JobBuffer = {}
 local function ensureLoop()
 	if FrameConnection then return end
@@ -340,15 +341,18 @@ local function ensureLoop()
 		local spent = os.clock() - started
 		LoopTime += spent
 		LoopFrames += 1
-		local bucket = FrameSplit.Idle
-		if DragDepth > 0 then
-			bucket = FrameSplit.Drag
-		elseif select(2, pcall(UserInputService.IsMouseButtonPressed, UserInputService, Enum.UserInputType.MouseButton1)) == true then
-			bucket = FrameSplit.Held
+		-- the split is only kept while Blossom.Stats is being read: it costs a protected call into the engine per frame
+		if StatsWanted then
+			local bucket = FrameSplit.Idle
+			if DragDepth > 0 then
+				bucket = FrameSplit.Drag
+			elseif select(2, pcall(UserInputService.IsMouseButtonPressed, UserInputService, Enum.UserInputType.MouseButton1)) == true then
+				bucket = FrameSplit.Held
+			end
+			bucket[1] += dt
+			bucket[2] += spent
+			bucket[3] += 1
 		end
-		bucket[1] += dt
-		bucket[2] += spent
-		bucket[3] += 1
 	end)
 end
 
@@ -6331,6 +6335,7 @@ local function countKeys(map)
 end
 
 function Blossom.Stats(win)
+	StatsWanted = true
 	local stats = {
 		Animations = #Active, Jobs = countKeys(Jobs), Tracked = countKeys(Tracks), Bound = countKeys(Bound),
 		Dynamic = countKeys(Dynamic), Cased = countKeys(Cased), Hovered = countKeys(HoverSet),
@@ -6602,8 +6607,10 @@ function Blossom.new(options)
 		if win.NotifyLimit and #win.NotifyStack > 0 and win:_notifyBottom() ~= win.NotifyBottom then
 			win:_stackNotifications()
 		end
+		-- With the menu closed nothing of it is seen, so the passes over its elements wait for it to open again
+		local shown = win.Visible
 		if win.OpenDropdown then win.OpenDropdown.Follow() end
-		if win.CurrentTab then
+		if shown and win.CurrentTab then
 			for _, column in win.CurrentTab.Columns do
 				local y = column.Scroll.CanvasPosition.Y
 				local showTop, showBottom = y > 1, y < column.ContentH - column.Scroll.AbsoluteSize.Y - 1
@@ -6634,17 +6641,19 @@ function Blossom.new(options)
 		-- out once. One at a time, a row whose cells all hide together would stretch the last cell
 		-- across the row for a moment, as if its neighbours were gone while they're still fading.
 		local sections
-		for _, entry in win.Dependents do
-			if entry:Evaluate() ~= entry.Item.Visible then
-				entry:Update(true)
-				sections = sections or {}
-				sections[entry.Item.Section] = true
+		if shown then
+			for _, entry in win.Dependents do
+				if entry:Evaluate() ~= entry.Item.Visible then
+					entry:Update(true)
+					sections = sections or {}
+					sections[entry.Item.Section] = true
+				end
 			end
 		end
 		if sections then
 			for section in sections do section:Layout(true) end
 		end
-		if win.Lockers then
+		if shown and win.Lockers then
 			for _, entry in win.Lockers do
 				local locked = entry:Evaluate()
 				if locked ~= entry.Item.LockCond then

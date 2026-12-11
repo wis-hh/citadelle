@@ -23,17 +23,53 @@ return function(self)
 		Section:Slider({
 			Name = "Fly Speed",
 			Min = 10,
-			Max = 300,
+			Max = 1000,
 			Default = 80,
 			Suffix = " st/s",
 			Tooltip = "How fast the vehicle flies.",
 			Flag = "Misc/Vehicle/Fly/Speed",
 			DependsOn = Fly,
 		})
+		Section:Slider({
+			Name = "Ramp Time",
+			Min = 0.1,
+			Max = 5,
+			Default = 1.5,
+			Decimals = 1,
+			Suffix = " s",
+			Tooltip = "How long going from standing still to full speed takes, and the same to stop. Applies with Safe Flight off too. The server hurt the engine when the vehicle stopped dead from a very high speed, so a longer time is gentler.",
+			Flag = "Misc/Vehicle/Fly/Ramp",
+			DependsOn = Fly,
+		})
+
+		local Limit = Section:Toggle({
+			Name = "Height Limit",
+			Default = true,
+			Tooltip = "Keeps the vehicle from rising more than this far above the ground, and brings it back down if it is higher. In case the server cannot take a vehicle that high.",
+			Flag = "Misc/Vehicle/Fly/Limit",
+			DependsOn = Fly,
+		})
+		Section:Slider({
+			Name = "Max Height",
+			Min = 5,
+			Max = 300,
+			Default = 20,
+			Suffix = " st",
+			Tooltip = "How far above the ground the vehicle may go.",
+			Flag = "Misc/Vehicle/Fly/Height",
+			DependsOn = Limit,
+		})
+		Section:Toggle({
+			Name = "Lower On Damage",
+			Default = true,
+			Tooltip = "When the vehicle is hurt while flying, lowers Max Height by a third (down to 5), at most every few seconds, and brings it down to that height. Keeps lowering until the hits stop.",
+			Flag = "Misc/Vehicle/Fly/LowerOnHit",
+			DependsOn = Limit,
+		})
 		Section:Toggle({
 			Name = "Safe Flight",
-			Default = true,
-			Tooltip = "Speeds up and slows down smoothly, stops in front of walls and the ground instead of hitting them, turns gently and lands softly when you turn fly off. Hard impacts and sudden stops are what wreck a vehicle.",
+			Default = false,
+			Tooltip = "Stops in front of walls and the ground instead of hitting them, turns gently and lands softly when you turn fly off. Hard impacts and sudden stops are what wreck a vehicle.",
 			Flag = "Misc/Vehicle/Fly/Safe",
 			DependsOn = Fly,
 		})

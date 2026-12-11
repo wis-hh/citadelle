@@ -153,6 +153,7 @@ return function(self)
 		end
 		table.clear(Entry.Chams)
 		Entry.ChamsShown = false
+		Entry.ChamState = nil
 	end
 
 	local function Remove(Entry)
@@ -327,9 +328,17 @@ return function(self)
 		return Head.CFrame.LookVector
 	end
 
-	local function IsSquad(Model)
-		local Ok, Result = pcall(PlayerList.IsSquadCharacter, PlayerList, Model)
-		return Ok and Result == true
+	-- who is in your squad changes now and then, not every frame, so each character is asked about twice a second
+	local function IsSquad(Entry, Now)
+		if Now < (Entry.NextSquad or 0) then
+			return Entry.Squad == true
+		end
+
+		Entry.NextSquad = Now + 0.5
+
+		local Ok, Result = pcall(PlayerList.IsSquadCharacter, PlayerList, Entry.Model)
+		Entry.Squad = Ok and Result == true
+		return Entry.Squad
 	end
 
 	--// Projection
@@ -446,27 +455,26 @@ return function(self)
 	end
 
 	--// Pieces
+	-- the direction each corner's two lines run in, made once
+	local CornerAcross = { Vector2.new(1, 0), Vector2.new(-1, 0), Vector2.new(1, 0), Vector2.new(-1, 0) }
+	local CornerDown = { Vector2.new(0, 1), Vector2.new(0, 1), Vector2.new(0, -1), Vector2.new(0, -1) }
+
 	local function DrawBox(Left, Top, Right, Bottom, Color, Opacity, Style)
 		local Width, Height = Right - Left, Bottom - Top
 
 		if Style == "Corners" then
 			local Length = math.max(math.floor(math.min(Width, Height) * 0.25), 3)
-			local Corners = {
-				{ Vector2.new(Left, Top), Vector2.new(1, 0), Vector2.new(0, 1) },
-				{ Vector2.new(Right, Top), Vector2.new(-1, 0), Vector2.new(0, 1) },
-				{ Vector2.new(Left, Bottom), Vector2.new(1, 0), Vector2.new(0, -1) },
-				{ Vector2.new(Right, Bottom), Vector2.new(-1, 0), Vector2.new(0, -1) },
-			}
-
 			-- the dark borders first, so the colored lines are drawn over them
-			for _, Corner in Corners do
-				local Point, Across, Down = Corner[1], Corner[2], Corner[3]
+			for Index = 1, 4 do
+				local Point = Vector2.new(if Index % 2 == 0 then Right else Left, if Index > 2 then Bottom else Top)
+				local Across, Down = CornerAcross[Index], CornerDown[Index]
 				Line(Point - Across, Point + Across * (Length + 1), Black, Opacity * 0.8, 3)
 				Line(Point - Down, Point + Down * (Length + 1), Black, Opacity * 0.8, 3)
 			end
 
-			for _, Corner in Corners do
-				local Point, Across, Down = Corner[1], Corner[2], Corner[3]
+			for Index = 1, 4 do
+				local Point = Vector2.new(if Index % 2 == 0 then Right else Left, if Index > 2 then Bottom else Top)
+				local Across, Down = CornerAcross[Index], CornerDown[Index]
 				Line(Point, Point + Across * Length, Color, Opacity, 1)
 				Line(Point, Point + Down * Length, Color, Opacity, 1)
 			end
@@ -480,16 +488,14 @@ return function(self)
 	-- Real health, as a share of full. The server keeps each player's health in AR2's own stat, not in the Humanoid, so
 	-- Humanoid.Health stays at full. The only health it sends this client is that of your squad, in "Squad Data Update":
 	-- PlayerList keeps it in a table ({ [UserId] = { Character, Health = { Health, Bonus, ... }, Dead } }) that is the
-	-- only upvalue of PlayerList.IsSquadCharacter. Anyone else is estimated from the damage you dealt them.
-	local function GetHealth(Entry, Model)
-		local PlayerList = Game.Interface.PlayerList
-		local Read = PlayerList and PlayerList.IsSquadCharacter
-		local Ok, Squad = false, nil
-		if typeof(Read) == "function" then
-			Ok, Squad = pcall(debug.getupvalue, Read, 1)
-		end
+	-- only upvalue of PlayerList.IsSquadCharacter, found once a frame by the frame loop, and only while the health bar
+	-- is on. Anyone else is estimated from the damage you dealt them.
+	local SquadData = nil
 
-		if Ok and type(Squad) == "table" then
+	local function GetHealth(Entry, Model)
+		local Squad = SquadData
+
+		if Squad then
 			for _, Member in Squad do
 				if type(Member) == "table" and Member.Character == Model and type(Member.Health) == "table" then
 					local Health = Member.Health[1]
@@ -636,25 +642,53 @@ return function(self)
 
 		local Transparency = 1 - Settings.Fill * Settings.ChamsOpacity * Settings.Pulse
 
-		-- only what changed is written, every property set makes the adornment redraw
-		for Part, Adornment in Entry.Chams do
-			local Size = ((Game.HitboxRealSizes and Game.HitboxRealSizes[Part]) or Part.Size) * ChamsInflate
+		-- What was written is kept and compared with, instead of reading each property back: a read is a call into the
+		-- engine, and a character has 15 adornments. Sizes are looked at a few times a second, a limb changes size
+		-- only when the hitbox expander or the game resizes it.
+		local State = Entry.ChamState
+		if not State then
+			State = { Sizes = {}, NextSize = 0 }
+			Entry.ChamState = State
+		end
 
-			if Adornment.Size ~= Size then
-				Adornment.Size = Size
+		local Resize = Now >= State.NextSize
+		if Resize then
+			State.NextSize = Now + 0.25
+		end
+
+		local Recolor = State.Color ~= Color
+		local Fade = State.Transparency == nil or math.abs(State.Transparency - Transparency) > 0.004
+		local Walls = State.Walls ~= Settings.Walls
+		local Show = not Entry.ChamsShown
+		local Real = Game.HitboxRealSizes
+
+		for Part, Adornment in Entry.Chams do
+			if Resize then
+				local Size = ((Real and Real[Part]) or Part.Size) * ChamsInflate
+
+				if State.Sizes[Part] ~= Size then
+					State.Sizes[Part] = Size
+					Adornment.Size = Size
+				end
 			end
-			if Adornment.Color3 ~= Color then
+
+			if Recolor then
 				Adornment.Color3 = Color
 			end
-			if Adornment.AlwaysOnTop ~= Settings.Walls then
+			if Walls then
 				Adornment.AlwaysOnTop = Settings.Walls
 			end
-			if math.abs(Adornment.Transparency - Transparency) > 0.004 then
+			if Fade then
 				Adornment.Transparency = Transparency
 			end
-			if not Adornment.Visible then
+			if Show then
 				Adornment.Visible = true
 			end
+		end
+
+		State.Color, State.Walls = Color, Settings.Walls
+		if Fade then
+			State.Transparency = Transparency
 		end
 
 		Entry.ChamsShown = true
@@ -675,7 +709,7 @@ return function(self)
 		end
 
 		local Dead = Entry.Dead
-		local Squad = not Dead and IsSquad(Model)
+		local Squad = not Dead and IsSquad(Entry, Now)
 		local Show = if Dead then Settings.Show["Dead Players"] elseif Squad then Settings.Show["Squad Members"] else Settings.Show.Enemies
 		local Distance = (Root.Position - Origin).Magnitude
 
@@ -842,6 +876,17 @@ return function(self)
 		Settings.HeadDotColor, Settings.HeadDotOpacity = ToggleColor("Visuals/Players/HeadDot")
 		Settings.Look = States["Visuals/Players/Look"].Value
 		Settings.LookColor, Settings.LookOpacity = ToggleColor("Visuals/Players/Look")
+
+		SquadData = nil
+		if Settings.Health then
+			local Read = PlayerList and PlayerList.IsSquadCharacter
+			if typeof(Read) == "function" then
+				local Ok, Value = pcall(debug.getupvalue, Read, 1)
+				if Ok and type(Value) == "table" then
+					SquadData = Value
+				end
+			end
+		end
 
 		Settings.TextSize = FontSizes[States["Visuals/Players/TextSize"].Value] or FontSizes.Medium
 		Settings.Outline = States["Visuals/Players/TextOutline"].Value

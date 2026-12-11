@@ -1,5 +1,6 @@
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
 local Base = require("@core/Base")
 local Tracker = require("@core/Tracker")
 local Game = require("@routes/AR2/Game")
@@ -38,6 +39,7 @@ return function(self)
 	local LastPoint, DeathPoint, Pending, Moving = nil, nil, false, false
 	-- while a force kill is falling, where you are is not where you died, so the last position stops being updated
 	local Frozen = false
+	local VehicleSpot
 
 	-- After a spawn the server places the character itself with this same handler. Sending a second teleport of our
 	-- own after that gets us rubberbanded, so the handler is wrapped instead: when we are going somewhere after a spawn
@@ -133,7 +135,9 @@ return function(self)
 	-- damage to arrive). Anything but death is followed by another try, up to MaxTries.
 	local MaxTries = 10
 	local Killing = false
-	local Visit -- the player to go to after the next spawn, when the kill was made for that
+	-- where to go after the next spawn, when the kill was made for that: { Name, Where, Gone }. Where gives the point
+	-- when it is used (a player or a vehicle moves while you wait) and nothing once the place is gone.
+	local Visit
 
 	local function IsDead(Character)
 		local Current = Game.Classes.Players.get()
@@ -268,7 +272,84 @@ return function(self)
 		return Died
 	end
 
+	-- Where to stand for a vehicle: above its driver's seat, over the roof. The teleport waits for ground under the point
+	-- and lets go, so you land on the vehicle next to its seat, within reach of the prompt.
+	function VehicleSpot(Model)
+		if typeof(Model) ~= "Instance" or not Model.Parent then
+			return nil
+		end
+
+		local Seats = Model:FindFirstChild("Seats")
+		local Seat = Seats and Seats:FindFirstChild("Driver")
+		local Part = if Seat and Seat:IsA("BasePart") then Seat else Model.PrimaryPart
+
+		return Part and Part.Position + Vector3.new(0, 8, 0)
+	end
+
+	-- Every vehicle in the world, each with a label of its own that stays with it (Humvee 1, Humvee 2, ...), so a choice
+	-- made in the menu is still the same vehicle when the list is read again. Sorted by label.
+	local Labels = setmetatable({}, { __mode = "k" })
+
+	local function VehicleList()
+		local Folder = workspace:FindFirstChild("Vehicles")
+		local List, Taken, Models = {}, {}, {}
+
+		if not Folder then
+			return List
+		end
+
+		for _, Model in Folder:GetChildren() do
+			if Model:IsA("Model") then
+				table.insert(Models, Model)
+				if Labels[Model] then
+					Taken[Labels[Model]] = true
+				end
+			end
+		end
+
+		for _, Model in Models do
+			local Label = Labels[Model]
+
+			if not Label then
+				local Number = 1
+				while Taken[`{Model.Name} {Number}`] do
+					Number += 1
+				end
+
+				Label = `{Model.Name} {Number}`
+				Labels[Model], Taken[Label] = Label, true
+			end
+
+			table.insert(List, { Label = Label, Model = Model })
+		end
+
+		table.sort(List, function(A, B)
+			return A.Label < B.Label
+		end)
+
+		return List
+	end
+
+	-- the vehicle closest to you
+	local function NearestVehicle()
+		local Current = Game.Classes.Players.get()
+		local Root = Current and Current.Character and Current.Character.RootPart
+		local Origin = if Root then Root.Position else workspace.CurrentCamera.CFrame.Position
+
+		local Best, Distance = nil, math.huge
+		for _, Entry in VehicleList() do
+			local Spot = VehicleSpot(Entry.Model)
+			if Spot and (Spot - Origin).Magnitude < Distance then
+				Best, Distance = Entry.Model, (Spot - Origin).Magnitude
+			end
+		end
+
+		return Best, Distance
+	end
+
 	Game.Teleport = {
+		Vehicles = VehicleList,
+		NearestVehicle = NearestVehicle,
 		-- back to the last place of death, any time
 		Death = function()
 			if DeathPoint then
@@ -288,7 +369,41 @@ return function(self)
 				return
 			end
 
-			Visit = Target
+			Visit = {
+				Name = Target.DisplayName,
+				Gone = "They are not in the server anymore.",
+				Where = function()
+					local Root = Target.Parent == Players and Target.Character and Target.Character:FindFirstChild("HumanoidRootPart")
+					return Root and Root.Position + Vector3.new(0, 3, 0)
+				end,
+			}
+
+			task.spawn(function()
+				if KillLoop() == false then
+					Visit = nil
+				end
+			end)
+		end,
+		-- the same for a vehicle (its model), by dying and being spawned there, or straight away with Direct
+		VisitVehicle = function(Model, Direct)
+			if not VehicleSpot(Model) then
+				Base.Notify("That vehicle is gone.", "info")
+				return
+			end
+
+			if Direct then
+				Base.Notify(`Teleporting to the {Model.Name}.`, "info")
+				task.spawn(GoTo, VehicleSpot(Model))
+				return
+			end
+
+			Visit = {
+				Name = `the {Model.Name}`,
+				Gone = "That vehicle is gone.",
+				Where = function()
+					return VehicleSpot(Model)
+				end,
+			}
 
 			task.spawn(function()
 				if KillLoop() == false then
@@ -300,6 +415,29 @@ return function(self)
 	Base.OnCleanup(function()
 		Game.Teleport = nil
 		Game.SpawnDestination, Game.SpawnMoved = nil, nil
+	end)
+
+	-- the menu's vehicle list is kept up to date while the menu is open
+	Tracker.NewThread(function()
+		local Shown = nil
+
+		while true do
+			task.wait(1)
+
+			local Dropdown = Game.VehicleDropdown
+			if Dropdown and Base.Window.Visible then
+				local Names = {}
+				for _, Entry in VehicleList() do
+					table.insert(Names, Entry.Label)
+				end
+
+				local Key = table.concat(Names, "|")
+				if Key ~= Shown then
+					Shown = Key
+					Dropdown:SetOptions(Names)
+				end
+			end
+		end
 	end)
 
 	local Player = Game.Classes.Players.get()
@@ -324,10 +462,7 @@ return function(self)
 			Game.SpawnMoved = false
 
 			if Goal then
-				Game.SpawnDestination = function()
-					local Root = Goal.Parent == Players and Goal.Character and Goal.Character:FindFirstChild("HumanoidRootPart")
-					return Root and Root.Position + Vector3.new(0, 3, 0)
-				end
+				Game.SpawnDestination = Goal.Where
 			elseif States["Misc/Respawn/Enabled"].Value then
 				Game.SpawnDestination = function()
 					return Back + Vector3.new(0, 1, 0)
@@ -349,7 +484,7 @@ return function(self)
 			local Moved = Visit
 			Visit, Pending = nil, false
 
-			Base.Notify(if Moved then `Spawned next to {Moved.DisplayName}.` else "Spawned where you died.", "info")
+			Base.Notify(if Moved then `Spawned next to {Moved.Name}.` else "Spawned where you died.", "info")
 			return
 		end
 
@@ -360,10 +495,7 @@ return function(self)
 
 		local Where
 		if Target then
-			Where = function()
-				local Root = Target.Parent == Players and Target.Character and Target.Character:FindFirstChild("HumanoidRootPart")
-				return Root and Root.Position + Vector3.new(0, 3, 0)
-			end
+			Where = Target.Where
 		elseif Pending and States["Misc/Respawn/Enabled"].Value and DeathPoint then
 			Where = function()
 				return DeathPoint + Vector3.new(0, 1, 0)
@@ -386,7 +518,7 @@ return function(self)
 
 			Armed, Destination = false, nil
 
-			local Name = if Target then Target.DisplayName else nil
+			local Name = if Target then Target.Name else nil
 
 			if Redirected then
 				Base.Notify(if Name then `Sent to {Name}.` else "Sent back to where you died.", "info")
@@ -400,7 +532,7 @@ return function(self)
 
 			local Point = Where()
 			if not Point then
-				Base.Notify("They are not in the server anymore.", "info")
+				Base.Notify(if Target then Target.Gone else "They are not in the server anymore.", "info")
 				return
 			end
 
@@ -419,11 +551,20 @@ return function(self)
 	-- FallDamageStart below Character.FallingStarted, the height a fall began. While floating, and while a slowed fall is
 	-- running, FallingStarted is kept at your current height, so a gentle landing is not counted as a long drop.
 	-- Slow Fall only covers the way down after a float, until you land, so normal falls are untouched
+	-- No Fall Damage covers every fall. The game's client only plays an animation on landing; the damage is the server's,
+	-- worked out from the position and velocity that each state report carries. The character is the client's to move,
+	-- so what is done is real and the reports stay true: the fall is never faster than a limit that shrinks as the ground
+	-- gets closer (2.5 a second for every stud, down to Landing Speed), so it ends in a walking-pace landing, and
+	-- FallingStarted is kept at the current height. If the server counts the height of the drop and not the speed it
+	-- lands at, this will not stop it, and there is no way to see which it is from here.
 	local Descending = false
+	local FallParams = RaycastParams.new()
+	FallParams.FilterType = Enum.RaycastFilterType.Exclude
 
 	Tracker.Connection(RunService.PreSimulation:Connect(function()
 		local Floating = States["Misc/Float/Enabled"].Value
-		if not Floating and not Descending then
+		local NoFall = States["Misc/NoFall/Enabled"].Value
+		if not Floating and not Descending and not NoFall then
 			return
 		end
 
@@ -445,7 +586,23 @@ return function(self)
 			-- landed (or swimming, climbing): the descent is over
 			Descending = false
 		else
-			local Limit = -States["Misc/Float/FallSpeed"].Value
+			local Limit = -math.huge
+
+			if Descending then
+				Limit = -States["Misc/Float/FallSpeed"].Value
+			end
+
+			if NoFall then
+				FallParams.FilterDescendantsInstances = { Character.Instance }
+				local Hit = workspace:Raycast(Root.Position, Vector3.new(0, -400, 0), FallParams)
+
+				-- no ground below at all (the map is not loaded there yet): left alone
+				if Hit then
+					local Safe = -math.clamp((Root.Position.Y - Hit.Position.Y) * 2.5, States["Misc/NoFall/Landing"].Value, 90)
+					Limit = math.max(Limit, Safe)
+				end
+			end
+
 			if Velocity.Y < Limit then
 				Root.AssemblyLinearVelocity = Vector3.new(Velocity.X, Limit, Velocity.Z)
 			end
@@ -453,12 +610,64 @@ return function(self)
 		end
 	end))
 
+	--// Infinite jump
+	-- The game's own jump (attemptJump in Classes/Characters.lua) is refused while the humanoid is in Freefall, which is
+	-- the whole of a jump's air time. So a press of Space in the air sets the upward speed to the jump's own speed (the
+	-- Jump.JumpPower of Configs/Character, what the game gives a jump) and nothing else: the game's "Character Jumped"
+	-- event is not sent, since that is where the server counts jumps. The reports that follow show you going up, which
+	-- the server may find odd for a body in the air.
+	local Jumped = 0
+
+	Tracker.Connection(UserInputService.InputBegan:Connect(function(Input, Processed)
+		if Processed or Input.KeyCode ~= Enum.KeyCode.Space or not States["Misc/InfiniteJump/Enabled"].Value then
+			return
+		end
+
+		local Current = Game.Classes.Players.get()
+		local Character = Current and Current.Character
+		local Root = Character and Character.RootPart
+
+		if not Root or Character.Destroyed or Character.Sitting or Character.Climbing or Character.Vehicle
+			or Character.MoveState ~= "Falling" or States["Misc/Float/Enabled"].Value
+		then
+			return
+		end
+
+		-- once for each press
+		local Now = os.clock()
+		if Now - Jumped < 0.1 then
+			return
+		end
+		Jumped = Now
+
+		local Ok, Power = pcall(function()
+			return Game.Configs.Character.Jump.JumpPower
+		end)
+
+		if not Ok or type(Power) ~= "number" then
+			Power = Character.Humanoid.JumpPower
+		end
+
+		local Velocity = Root.AssemblyLinearVelocity
+		Root.AssemblyLinearVelocity = Vector3.new(Velocity.X, Power, Velocity.Z)
+		Character.FallingStarted = Root.Position.Y
+	end))
+
 	--// Spin bot
-	-- Each frame the root is turned by the current angle right before physics, so that is the pose the physics step and
-	-- the network send use, and what other players see. Before the frame is drawn the same turn is taken off again (the
-	-- game's camera and the character's own view read the root after that), so on your screen nothing spins. Only the
-	-- turn is taken off, about the root's own centre, so whatever physics did to the position in between stays.
+	-- The game turns the character itself and nothing about the root's turn is ever sent: the state report carries the
+	-- root's position and velocity, and its LookDirection (the goal of the character's look spring), and everyone else,
+	-- the server included, takes the character's facing from that (Classes/Characters.lua syncOut). Turning the root part
+	-- would only be undone by the character's render step (it points the root along the spring every frame, then puts
+	-- the result back at priority Last), and no one else would see it.
+	-- So two things are done. The look direction in each state report is turned by an angle (Game.SpinReport, used by
+	-- the Encode hook in Hooks.luau), which is what others and the server see. And on your own screen the root is turned
+	-- after the game's last write of the frame and put back before the game's first read of the next, so the model
+	-- visibly spins while the game and the camera never see it turned.
+	-- A report is a snapshot, a few every second, so a steady turning rate can land on the same facing each time (720
+	-- degrees a second sampled every half second is always the same direction). Each report is turned by the speed
+	-- times the time since the last one, moved off a whole turn when it comes close to one.
 	local SpunRoot, Spun, SpinAngle = nil, 0, 0
+	local ReportAngle, LastReport = 0, os.clock()
 
 	local function Unspin()
 		if SpunRoot then
@@ -469,9 +678,32 @@ return function(self)
 		end
 	end
 
+	Game.SpinReport = function()
+		if not States["Misc/Spin/Enabled"].Value then
+			LastReport = os.clock()
+			return nil
+		end
+
+		local Now = os.clock()
+		local Step = (math.rad(States["Misc/Spin/Speed"].Value) * (Now - LastReport)) % (math.pi * 2)
+		LastReport = Now
+
+		-- within 30 degrees of a whole turn, or of standing still: pushed a third of a turn on
+		if Step < math.rad(30) or Step > math.rad(330) then
+			Step += math.pi * 2 / 3
+		end
+
+		ReportAngle = (ReportAngle + Step) % (math.pi * 2)
+		return ReportAngle
+	end
+
+	-- before the game steps: give it back its own facing
 	RunService:BindToRenderStep("Citadelle Spin Restore", Enum.RenderPriority.First.Value, Unspin)
 
-	Tracker.Connection(RunService.PreSimulation:Connect(function(Delta)
+	-- after the game's last write (its own reset is at priority Last): turn the model for this frame to be drawn
+	RunService:BindToRenderStep("Citadelle Spin", Enum.RenderPriority.Last.Value + 1, function(Delta)
+		Unspin()
+
 		if not States["Misc/Spin/Enabled"].Value then
 			return
 		end
@@ -479,21 +711,20 @@ return function(self)
 		local Current = Game.Classes.Players.get()
 		local Character = Current and Current.Character
 		local Root = Character and Character.RootPart
-		if not Root or Character.Destroyed or Character.Sitting or Character.Climbing then
+		if not Root or not Root.Parent or Character.Destroyed or Character.Sitting or Character.Climbing or Character.Vehicle then
 			return
 		end
-
-		-- a turn still on from before (no frame was drawn in between) comes off first
-		Unspin()
 
 		SpinAngle = (SpinAngle + math.rad(States["Misc/Spin/Speed"].Value) * Delta) % (math.pi * 2)
 		Root.CFrame = Root.CFrame * CFrame.Angles(0, SpinAngle, 0)
 		SpunRoot, Spun = Root, SpinAngle
-	end))
+	end)
 
 	Base.OnCleanup(function()
 		pcall(RunService.UnbindFromRenderStep, RunService, "Citadelle Spin Restore")
+		pcall(RunService.UnbindFromRenderStep, RunService, "Citadelle Spin")
 		Unspin()
+		Game.SpinReport = nil
 	end)
 
 	local Cameras = Game.Libraries.Cameras
