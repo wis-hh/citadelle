@@ -86,9 +86,7 @@ return function(self)
 	local function StillAiming(Character)
 		local Item = Character.EquippedItem
 
-		-- Fly's Steady Shots holds you still to shoot, so aim stays on for it too
-		local Airborne = Character.MoveState == "Falling" and (States["Misc/Actions/JumpAim"].Value
-			or (States["Misc/Fly/Steady"].Value and Game.Flying and Game.Flying()))
+		local Airborne = Character.MoveState == "Falling" and States["Misc/Actions/JumpAim"].Value
 		local OffGround = (Character.MoveState == "Climbing" or Character.MoveState == "Sitting")
 			and States["Misc/Actions/LadderEquip"].Value
 

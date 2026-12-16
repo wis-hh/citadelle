@@ -581,6 +581,8 @@ local function charsOf(text)
 	return out
 end
 
+local LONG_TEXT = 120 -- bytes, above this a field stops animating its letters
+
 -- A text field whose letters animate: typed ones rise and fade in, deleted ones fade out,
 -- and a caret glides to the cursor. The real TextBox sits on top with invisible text to take input.
 local function animatedInput(parent, o)
@@ -592,8 +594,8 @@ local function animatedInput(parent, o)
 	local placeholder = label(holder, { Fg = "InactiveText", Text = o.Placeholder or "", TextSize = size, RowH = rowH })
 	local caret = new("Frame", { Name = "Caret", Bg = "Text", BackgroundTransparency = 1, Position = Offset(0, textY - 1), Size = Offset(1, size + 3), ZIndex = 2 }, holder)
 	local box = new("TextBox", {
-		Text = o.Default or "", TextSize = size, TextTransparency = 1, ClearTextOnFocus = false,
-		Size = Dim2(1, 0, 1, 0), ZIndex = 3,
+		Fg = "Text", Text = o.Default or "", TextSize = size, TextTransparency = 1, ClearTextOnFocus = false,
+		TextYAlignment = Enum.TextYAlignment.Center, Size = Dim2(1, 0, 1, 0), ZIndex = 3,
 	}, clip)
 	local input = { Box = box, Clip = clip, Placeholder = placeholder, Glyphs = {}, Labels = {} }
 	local glyphs, labels = input.Glyphs, input.Labels
@@ -668,6 +670,10 @@ local function animatedInput(parent, o)
 	end
 
 	local function refreshCaret()
+		if #box.Text > LONG_TEXT then
+			snap(caret, "BackgroundTransparency", 1)
+			return
+		end
 		local x, total, room = widthOf(cursorIndex()), widthOf(#glyphs), clip.AbsoluteSize.X
 		-- Scroll only when the text is wider than the field, keeping the caret in view.
 		if room > 0 then
@@ -696,7 +702,27 @@ local function animatedInput(parent, o)
 		end
 	end
 
+	-- A label and two animations per letter cost too much for a pasted config, so long text is shown by the box itself
+	local plain = false
+
+	local function setPlain(on)
+		if plain == on then return end
+		plain = on
+		box.TextTransparency = on and 0 or 1
+		if on then
+			for _, glyph in labels do glyph:Destroy() end
+			table.clear(labels)
+			table.clear(glyphs)
+			table.clear(edges)
+			snap(placeholder, "TextTransparency", 1)
+			snap(caret, "BackgroundTransparency", 1)
+			snap(selection, "BackgroundTransparency", 1)
+		end
+	end
+
 	function sync(animated)
+		setPlain(#box.Text > LONG_TEXT)
+		if plain then return end
 		local nextGlyphs = charsOf(box.Text)
 		-- Only the changed middle is replaced, so unchanged letters stay put and never flicker.
 		local head = 0
@@ -776,7 +802,7 @@ local function animatedInput(parent, o)
 	box:GetPropertyChangedSignal("SelectionStart"):Connect(refreshCaret)
 	local blinkJob = function(dt)
 		blink += dt
-		local transparency = blink % 1.06 < 0.6 and 0 or 1
+		local transparency = (plain or blink % 1.06 >= 0.6) and 1 or 0
 		if caret.BackgroundTransparency ~= transparency then caret.BackgroundTransparency = transparency end
 	end
 	box.Focused:Connect(function()
@@ -1020,7 +1046,7 @@ local function captureFade(root)
 			if inst ~= root and not inst.Visible then return end
 			add(inst, "BackgroundTransparency")
 			if TEXT_CLASSES[inst.ClassName] then add(inst, "TextTransparency") end
-			if inst:IsA("ImageLabel") then add(inst, "ImageTransparency") end
+			if inst:IsA("ImageLabel") or inst:IsA("ViewportFrame") then add(inst, "ImageTransparency") end
 		elseif inst:IsA("UIStroke") or inst.ClassName == "UIShadow" then
 			add(inst, "Transparency")
 		end
@@ -1944,7 +1970,9 @@ end
 -- The width an element has to draw in: the column's, or its cell's when it sits in a Row.
 local function trackWidth(win, item)
 	if item and item.CellWidth then return item.CellWidth - 2 end
-	return win.ColumnW - Metrics.Pad * 2 - 2
+	local tab = item and item.Section and item.Section.Tab
+	local width = tab and tab.Wide and win.ColumnW * 2 + Metrics.Pad or win.ColumnW
+	return width - Metrics.Pad * 2 - 2
 end
 
 local function makeTrack(parent)
@@ -2825,6 +2853,138 @@ function Section:Listbox(options)
 	return listbox
 end
 
+-- A scrolling grid of cards, each with a picture drawn into its own ViewportFrame.
+-- Items are { Key, Name, Color?, Tag?, Note?, Draw?(viewport) }. There are only as many cards as fit in view and a
+-- little over: they are moved along as you scroll, so a long list costs no more than a short one.
+function Section:Gallery(options)
+	local win = self.Window
+	local columns, cellH, gap = options.Columns or 4, options.CellHeight or 84, Metrics.Gap
+	local height = options.Height or (3 * cellH + 2 * gap)
+	local pitch = cellH + gap
+	local count = (math.ceil(height / pitch) + 1) * columns
+	local item = self:_item(height, "Gallery", options.Name, false)
+	local object = { Item = item, Items = {}, Value = nil, Callback = options.Callback }
+	addListeners(object)
+
+	local scroll = new("ScrollingFrame", {
+		Size = Dim2(1, 0, 1, 0), CanvasSize = Offset(0, 0), ClipsDescendants = true,
+		ScrollingDirection = Enum.ScrollingDirection.Y,
+	}, item.Frame)
+	scroll.ScrollBarThickness, scroll.ScrollBarImageTransparency = 3, 0
+	bind(scroll, "ScrollBarImageColor3", "Accent")
+	-- in from the edges so the outlines are not clipped, and clear of the scroll bar
+	local grid = new("Frame", { Position = Offset(1, 1), Size = Dim2(1, -8, 0, 0) }, scroll)
+	local empty = label(item.Frame, { Fg = "InactiveText", Text = options.Empty or "Nothing here yet", TextSize = 13, X = 10, Y = 8, Right = 8 })
+
+	local cards = {}
+
+	local function paint()
+		for _, card in cards do
+			refresh(card.Button)
+			refresh(card.Stroke)
+			refresh(card.Name)
+		end
+	end
+
+	for index = 1, count do
+		local card = { Entry = nil, Hover = false }
+		local function chosen() return card.Entry ~= nil and card.Entry.Key == object.Value end
+
+		card.Button = new("TextButton", {
+			Bg = function() return card.Hover and Current.HoveredElement or Current.Element end,
+			Size = Dim2(1 / columns, -math.ceil(gap * (columns - 1) / columns), 0, cellH),
+			Radius = Metrics.CardRadius, Visible = false,
+		}, grid)
+		card.Stroke = new("UIStroke", { ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Thickness = 1 }, card.Button)
+		bind(card.Stroke, "Color", function() return chosen() and Current.Accent or Current.Outline end)
+		card.View = new("ViewportFrame", { Position = Offset(4, 9), Size = Dim2(1, -8, 1, -31) }, card.Button)
+		card.Name = label(card.Button, {
+			X = 8, Y = cellH - 23, TextSize = 11, RowH = 16, Right = 6, Truncate = Enum.TextTruncate.AtEnd,
+			Fg = function() return chosen() and Current.Text or Current.InactiveText end,
+		})
+		card.Tag = label(card.Button, { Fg = "Accent", X = 6, Y = 3, TextSize = 9, RowH = 10, W = 50, Weight = Enum.FontWeight.Bold, ZIndex = 2 })
+		card.Note = label(card.Button, { Fg = "InactiveText", X = 6, Y = 3, TextSize = 9, RowH = 10, Right = 6, ZIndex = 2 })
+		card.Note.TextXAlignment = Enum.TextXAlignment.Right
+		-- the item's own color along the bottom
+		card.Bar = new("Frame", { BackgroundTransparency = 0, Position = Dim2(0, 8, 1, -4), Size = Dim2(1, -16, 0, 2), Radius = FULL }, card.Button)
+
+		hoverable(card.Button, function() card.Hover = true; refresh(card.Button) end, function() card.Hover = false; refresh(card.Button) end)
+		card.Button.MouseButton1Click:Connect(function()
+			if card.Entry then object:Set(card.Entry.Key) end
+		end)
+		cards[index] = card
+	end
+
+	local function fill(card, entry)
+		card.Entry = entry
+		card.Button.Visible = entry ~= nil
+		for _, child in card.View:GetChildren() do child:Destroy() end
+		if not entry then return end
+
+		setText(card.Name, entry.Name or "")
+		setText(card.Tag, entry.Tag or "")
+		setText(card.Note, entry.Note or "")
+		card.Bar.Visible = entry.Color ~= nil
+		if entry.Color then card.Bar.BackgroundColor3 = entry.Color end
+		if entry.Draw then
+			local ok, problem = pcall(entry.Draw, card.View)
+			if not ok then warn("gallery:", problem) end
+		end
+		refresh(card.Stroke, false)
+		refresh(card.Name, false)
+	end
+
+	-- the cards for the rows in view. An item always goes to the same card, so scrolling a row redraws only that row
+	local function arrange()
+		local first = math.max(0, math.floor(scroll.CanvasPosition.Y / pitch)) * columns
+		for index = first + 1, first + count do
+			local card = cards[(index - 1) % count + 1]
+			local entry = object.Items[index]
+			if card.Entry ~= entry then fill(card, entry) end
+
+			if entry then
+				local column, row = (index - 1) % columns, math.floor((index - 1) / columns)
+				card.Button.Position = Dim2(column / columns, math.ceil(column * gap / columns), 0, row * pitch)
+			end
+		end
+	end
+	scroll:GetPropertyChangedSignal("CanvasPosition"):Connect(arrange)
+
+	-- while the pointer is over a grid with more rows than fit, the grid has the wheel and the page stays put
+	win.WheelTargets = win.WheelTargets or {}
+	table.insert(win.WheelTargets, function(point)
+		if not item.Visible or self.Collapsed == true or self.Tab ~= win.CurrentTab then return false end
+		if not inside(scroll, point) or not inside(self.Column.Scroll, point) then return false end
+		return scroll.CanvasSize.Y.Offset > height
+	end)
+
+	-- a new list starts at the top
+	function object:SetItems(items)
+		object.Items = items
+		for _, card in cards do fill(card, nil) end
+		local rows = math.ceil(#items / columns)
+		local canvas = math.max(0, rows * pitch - gap + 2)
+		grid.Size = Dim2(1, -8, 0, canvas)
+		scroll.CanvasSize = Offset(0, canvas)
+		scroll.CanvasPosition = Vec2(0, 0)
+		empty.Visible = #items == 0
+		arrange()
+	end
+
+	function object:SetSelected(key)
+		object.Value = key
+		paint()
+	end
+
+	function object:Set(key, silent)
+		object:SetSelected(key)
+		if not silent then changed(object, key) end
+	end
+
+	object:SetItems({})
+	return object
+end
+
 -- Text that wraps onto as many lines as it needs, with an optional title. Its height follows the
 -- text's own TextBounds, so a late layout, a new font or a resize just measures it again.
 function Section:Paragraph(options)
@@ -3485,7 +3645,8 @@ function Section:Row(options)
 		for _, cell in row.Cells do
 			if cell.Item and cell.Item.Visible then table.insert(shown, cell) end
 		end
-		local total, gap = item.CellWidth or win.ColumnW - Metrics.Pad * 2, row.Gap
+		local column = section.Tab and section.Tab.Wide and win.ColumnW * 2 + Metrics.Pad or win.ColumnW
+		local total, gap = item.CellWidth or column - Metrics.Pad * 2, row.Gap
 		local share = (total - gap * math.max(#shown - 1, 0)) / math.max(#shown, 1)
 		local height = 0
 		for _, cell in shown do height = math.max(height, cell.Item.Height) end
@@ -3743,8 +3904,10 @@ function Section:_beginDrag()
 	local function targetFor(point)
 		local page = self.Tab
 		local left, right = page.Columns[1], page.Columns[2]
-		local boundary = (left.Scroll.AbsolutePosition.X + left.Scroll.AbsoluteSize.X + right.Scroll.AbsolutePosition.X) / 2
-		local column = point.X < boundary and left or right
+		local column = left
+		if right and point.X >= (left.Scroll.AbsolutePosition.X + left.Scroll.AbsoluteSize.X + right.Scroll.AbsolutePosition.X) / 2 then
+			column = right
+		end
 		local current = table.find(column.Sections, self)
 		local index = 1
 		for position, other in column.Sections do
@@ -4767,6 +4930,9 @@ function Window:Tab(options)
 	local category = options.Category and self:Category(options.Category) or self.LastCategory
 
 	local tab = setmetatable({ Window = self, Name = options.Name, Category = category and category.Name or nil, Y = 0 }, Tab)
+	-- Wide = true: one column across the page, for content that needs the room (Section:Gallery)
+	tab.Wide = options.Wide == true
+	local columnW = tab.Wide and self.ColumnW * 2 + Metrics.Pad or self.ColumnW
 	local button = new("TextButton", { Position = Offset(Metrics.Pad, tab.Y), Size = Offset(Metrics.TabW, Metrics.TabH), ZIndex = 2 }, self.Sidebar)
 	tab.Button = button
 	local hovering = false
@@ -4780,15 +4946,15 @@ function Window:Tab(options)
 	-- built in the park, SelectTab brings it into the window (see where Park is made)
 	tab.Page = new("Frame", { Name = options.Name, Size = Dim2(1, 0, 1, 0), Visible = false }, self.Park)
 	tab.Columns = {}
-	for index = 1, 2 do
+	for index = 1, tab.Wide and 1 or 2 do
 		local scroll = new("ScrollingFrame", {
 			Position = Offset(Metrics.Pad + (index - 1) * (self.ColumnW + Metrics.Pad), 0),
-			Size = Dim2(0, self.ColumnW, 1, 0), ScrollBarThickness = 0, CanvasSize = Offset(0, 0),
+			Size = Dim2(0, columnW, 1, 0), ScrollBarThickness = 0, CanvasSize = Offset(0, 0),
 			ScrollingEnabled = not UserInputService.MouseEnabled, ClipsDescendants = true,
 		}, tab.Page)
 		local column = setmetatable({ Scroll = scroll, Sections = {}, Target = 0, ContentH = 0, Tab = tab, ShowTop = false, ShowBottom = false }, Column)
 		local function edge(position, rotation)
-			local frame = new("Frame", { Bg = "Tab", BackgroundTransparency = 1, Position = position, Size = Offset(self.ColumnW, 14), ZIndex = 4 }, tab.Page)
+			local frame = new("Frame", { Bg = "Tab", BackgroundTransparency = 1, Position = position, Size = Offset(columnW, 14), ZIndex = 4 }, tab.Page)
 			new("UIGradient", { Rotation = rotation, Transparency = NumberSequence.new(1, 0) }, frame)
 			return frame
 		end
@@ -5169,7 +5335,7 @@ function Window:ApplyTheme(name, silent)
 		end
 	end
 	for inst in Bound do refresh(inst, not hidden[inst] and "Soft" or false) end
-	for _, row in self.ThemeRows do row.Color:Set(Current[row.Key], nil, true) end
+	for _, row in self.ThemeRows do row.Color:Set(Current[row.Key], 0, true) end
 	if not silent then self:Notify(('Applied "%s" theme.'):format(name)) end
 end
 
@@ -5450,12 +5616,13 @@ function Window:_applySize(width, height)
 	self.Holder.Size = Offset(width, height)
 	self.Park.Size = Offset(width - Metrics.ContentX, height - Metrics.Pad * 2)
 	for _, tab in self.Tabs do
+		local columnW = tab.Wide and self.ColumnW * 2 + Metrics.Pad or self.ColumnW
 		for index, column in tab.Columns do
 			local x = Metrics.Pad + (index - 1) * (self.ColumnW + Metrics.Pad)
 			column.Scroll.Position = Offset(x, 0)
-			column.Scroll.Size = Dim2(0, self.ColumnW, 1, 0)
-			column.FadeTop.Position, column.FadeTop.Size = Offset(x, 0), Offset(self.ColumnW, 14)
-			column.FadeBottom.Position, column.FadeBottom.Size = Dim2(0, x, 1, -14), Offset(self.ColumnW, 14)
+			column.Scroll.Size = Dim2(0, columnW, 1, 0)
+			column.FadeTop.Position, column.FadeTop.Size = Offset(x, 0), Offset(columnW, 14)
+			column.FadeBottom.Position, column.FadeBottom.Size = Dim2(0, x, 1, -14), Offset(columnW, 14)
 			column:ClampScroll()
 			if column.Scroll.CanvasPosition.Y > column.Target then
 				snap(column.Scroll, "CanvasPosition", Vec2(0, column.Target))
@@ -6221,6 +6388,8 @@ local function decodeInto(object, value)
 		if object.Swatch then
 			object:Set(Color3.fromHex(value.Color), value.Alpha)
 		elseif object.Chip then
+			-- a config cannot leave the menu without a key to open it
+			if object.KeepsKey and not value.Key then return end
 			object.Mode = value.Mode or object.Mode
 			local key = nil
 			if value.Key then
@@ -6231,6 +6400,21 @@ local function decodeInto(object, value)
 			object:Set(value)
 		end
 	end)
+end
+
+-- Sets every element there is from values by flag, the rest are put in Missing. The theme goes first: choosing one
+-- sets every color, which the saved colors then change.
+local function applyValues(flags, values, missing)
+	for pass = 1, 2 do
+		for flag, value in values do
+			local object = flags[flag]
+			if object then
+				if (object.Early == true) == (pass == 1) then decodeInto(object, value) end
+			elseif pass == 2 then
+				missing[flag] = value
+			end
+		end
+	end
 end
 
 function Window:_serialize()
@@ -6247,15 +6431,8 @@ end
 function Window:_deserialize(json)
 	local ok, data = pcall(HttpService.JSONDecode, HttpService, json)
 	if not ok or type(data) ~= "table" then return false end
-	for flag, value in data do
-		local object = self.Flags[flag]
-		if object then
-			decodeInto(object, value)
-		else
-			-- Kept for an element that appears later, such as one in a plugin that's off for now.
-			self.UnclaimedValues[flag] = value
-		end
-	end
+	-- values with no element yet are kept for one that appears later, such as one in a plugin that's off for now
+	applyValues(self.Flags, data, self.UnclaimedValues)
 	return true
 end
 
@@ -6477,32 +6654,163 @@ local function sameValue(a, b)
 	return true
 end
 
--- The text to share for a config, or for the settings as they are when no name is given.
+-- A shared config is a short code, CT2:<toggles on>:<toggles off>:<the other values as JSON>. Only what differs
+-- from how the menu starts is in it, and each setting is named by four characters worked out from its flag.
+local SHARE_PREFIX = "CT2:"
+local SHARE_DIGITS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+local function shortName(flag)
+	local hash = 7
+	for index = 1, #flag do
+		hash = (hash * 131 + string.byte(flag, index)) % 16777213
+	end
+
+	local out = ""
+	for _ = 1, 4 do
+		local digit = hash % 64
+		out ..= string.sub(SHARE_DIGITS, digit + 1, digit + 1)
+		hash = math.floor(hash / 64)
+	end
+	return out
+end
+
+-- four characters -> the flag, false when two flags come to the same ones: those are written out in full
+local function shortNames(flags)
+	local map = {}
+	for flag in flags do
+		local short = shortName(flag)
+		if map[short] == nil then map[short] = flag else map[short] = false end
+	end
+	return map
+end
+
+-- how a value is written in the code: colors and keys as one string
+local function packValue(object, value)
+	if object.Swatch then
+		return if (value.Alpha or 0) == 0 then value.Color else `{value.Color}:{value.Alpha}`
+	end
+	if object.Chip then
+		return `{value.Key or ""}:{value.Mode or ""}`
+	end
+	if type(value) == "number" then
+		return math.round(value * 10000) / 10000
+	end
+	return value
+end
+
+local function unpackValue(object, value)
+	if object.Swatch then
+		local color, alpha = string.match(value, "^(%x+):?(.*)$")
+		return { Color = color, Alpha = tonumber(alpha) or 0 }
+	end
+	if object.Chip then
+		local key, mode = string.match(value, "^([^:]*):(.*)$")
+		return { Key = key ~= "" and key or false, Mode = mode ~= "" and mode or nil }
+	end
+	return value
+end
+
+-- The code to share for a config, or for the settings as they are when no name is given.
 function Window:ExportConfig(name)
 	local json = name and self:ReadConfig(name) or self:_serialize()
 	local ok, data = pcall(HttpService.JSONDecode, HttpService, json)
 	if not ok or type(data) ~= "table" then return nil end
 
-	local values = {}
+	local names = shortNames(self.Flags)
+	local on, off, rest = {}, {}, {}
+
 	for flag, value in data do
+		-- which sections are folded is how your menu looks, not a setting
+		if string.find(flag, "/Collapsed$") then continue end
+
+		-- a config keeps the values of settings this menu no longer has, the code leaves those behind
 		local object = self.Flags[flag]
-		if not (object and object.ResetTo and sameValue(value, encodeDefault(object))) then
-			values[flag] = value
+		if not object then continue end
+		if object.ThemeKey then
+			-- a color is left out when it is the one the config's theme gives
+			local drop = self.ThemeDropdown
+			local theme = Themes[drop and data[drop.Flag] or self.ThemeName]
+			local given = theme and theme[object.ThemeKey]
+			if given and (value.Alpha or 0) == 0 and value.Color == given:ToHex() then continue end
+		elseif object.ResetTo then
+			if sameValue(value, encodeDefault(object)) then continue end
+		elseif type(value) == "table" and next(value) == nil then
+			continue
+		end
+
+		local short = shortName(flag)
+		local key = if names[short] == flag then short else "=" .. flag
+		if type(value) == "boolean" and key == short then
+			table.insert(value and on or off, key)
+		else
+			rest[key] = packValue(object, value)
 		end
 	end
-	return HttpService:JSONEncode({ Format = "Changes", Values = values })
+
+	table.sort(on)
+	table.sort(off)
+	local tail = next(rest) and HttpService:JSONEncode(rest) or ""
+	return `{SHARE_PREFIX}{table.concat(on)}:{table.concat(off)}:{tail}`
 end
 
--- Loads text from somewhere else and saves it as a config: an export, or a whole config file. Returns the name it was
--- given, or nil when the text is neither. A config that is already there is never written over.
-function Window:ImportConfig(name, json)
-	if type(json) ~= "string" then return nil end
-	local ok, data = pcall(HttpService.JSONDecode, HttpService, json)
-	if not ok or type(data) ~= "table" then return nil end
+-- the values in a code, by flag, or nil when it is not one
+local function readCode(flags, text)
+	local on, off, tail = string.match(text, "CT2:([%w%-_]*):([%w%-_]*):(.*)")
+	if not on or #on % 4 ~= 0 or #off % 4 ~= 0 then return nil end
 
-	local changes = data.Format == "Changes"
-	local values = data
-	if changes then values = data.Values end
+	-- anything typed or quoted around a pasted code is left out
+	local rest = {}
+	local open = string.find(tail, "^%s*{")
+	if open then
+		local body = string.match(tail, "^%s*(%b{})")
+		if not body then return nil end
+		local ok, data = pcall(HttpService.JSONDecode, HttpService, body)
+		if not ok or type(data) ~= "table" then return nil end
+		rest = data
+	elseif tail ~= "" and not string.find(tail, "^[%s`\"']") then
+		-- not the end of a code, and not something said after one
+		return nil
+	end
+
+	local names = shortNames(flags)
+	local values = {}
+	for short in string.gmatch(on, "....") do
+		if names[short] then values[names[short]] = true end
+	end
+	for short in string.gmatch(off, "....") do
+		if names[short] then values[names[short]] = false end
+	end
+	for key, value in rest do
+		if string.sub(key, 1, 1) == "=" then
+			local flag = string.sub(key, 2)
+			local object = flags[flag]
+			values[flag] = if object and type(value) == "string" then unpackValue(object, value) else value
+		elseif names[key] then
+			local object = flags[names[key]]
+			local ok, unpacked = pcall(unpackValue, object, value)
+			if ok then values[names[key]] = unpacked end
+		end
+	end
+	return values
+end
+
+-- Loads text from somewhere else and saves it as a config: a code, an older export, or a whole config file. Returns
+-- the name it was given, or nil when the text is none of these. A config that is already there is never written over.
+function Window:ImportConfig(name, text)
+	if type(text) ~= "string" then return nil end
+
+	-- older: an export made before the menu's own settings were saved, which says nothing about them
+	local changes, values, older
+	if string.find(text, SHARE_PREFIX, 1, true) then
+		changes, values = true, readCode(self.Flags, text)
+	else
+		local ok, data = pcall(HttpService.JSONDecode, HttpService, text)
+		if not ok or type(data) ~= "table" then return nil end
+		changes = data.Format == "Changes"
+		older = true
+		values = data
+		if changes then values = data.Values end
+	end
 	if type(values) ~= "table" then return nil end
 
 	local known = false
@@ -6527,19 +6835,22 @@ function Window:ImportConfig(name, json)
 
 	-- what an export leaves out was at its default there, so it goes back to it here
 	if changes then
+		local drop = self.ThemeDropdown
+		if drop and not older then
+			-- every color goes to the theme's, the code then changes the ones it names
+			local theme = values[drop.Flag] or drop.ResetTo.Value
+			self:ApplyTheme(theme, true)
+			drop:Set(theme, true)
+		end
+
 		for flag, object in self.Flags do
-			if values[flag] == nil and object.ResetTo then pcall(restoreFrom, object, object.ResetTo) end
+			if values[flag] ~= nil or not object.ResetTo or object.ThemeKey or object == drop then continue end
+			if older and object.Menu then continue end
+			pcall(restoreFrom, object, object.ResetTo)
 		end
 		table.clear(self.UnclaimedValues)
 	end
-	for flag, value in values do
-		local object = self.Flags[flag]
-		if object then
-			decodeInto(object, value)
-		else
-			self.UnclaimedValues[flag] = value
-		end
-	end
+	applyValues(self.Flags, values, self.UnclaimedValues)
 
 	self:SaveConfig(free)
 	return free
@@ -7306,7 +7617,7 @@ function Window:BuildSettings(tab)
 
 	-- configs as text, to share them or move them to another computer
 	profiles:Divider()
-	local importBox = profiles:Textbox({ Placeholder = "Paste a config here", NoSave = true })
+	local importBox = profiles:Textbox({ Placeholder = "Copy a config, press Import", NoSave = true })
 	profiles:Button({ Name = "Import", Callback = function()
 		-- what is in the box, else the clipboard where it can be read
 		local text = importBox.Instance.Text
@@ -7348,35 +7659,48 @@ function Window:BuildSettings(tab)
 	end })
 
 	local theming = tab:Section({ Name = "Theming", Icon = "cube", Side = 2 })
-	theming:Dropdown({ Name = "Theme", Options = ThemeOrder, Default = self.ThemeName, MaxRows = 11, NoSave = true, Callback = function(value) self:ApplyTheme(value) end })
-	theming:Dropdown({ Name = "Casing", Options = Casings, Default = "Normal", NoSave = true, Callback = function(value) self:SetCasing(value) end })
+	-- Each callback acts only on a change, so loading a config that says what is already so does nothing.
+	local themeDrop = theming:Dropdown({ Name = "Theme", Options = ThemeOrder, Default = self.ThemeName, MaxRows = 11, Callback = function(value)
+		if value ~= self.ThemeName then self:ApplyTheme(value) end
+	end })
+	themeDrop.Early, themeDrop.Menu = true, true
+	self.ThemeDropdown = themeDrop
+	theming:Dropdown({ Name = "Casing", Options = Casings, Default = "Normal", Callback = function(value)
+		if value ~= Casing then self:SetCasing(value) end
+	end }).Menu = true
 	theming:Divider()
 	for _, pair in ThemeKeys do
 		local key = pair[2]
-		local color = theming:Colorpicker({ Name = pair[1], Default = Current[key], NoSave = true, Callback = function(value) self:SetThemeColor(key, value) end })
+		local color = theming:Colorpicker({ Name = pair[1], Default = Current[key], Callback = function(value) self:SetThemeColor(key, value) end })
+		color.ThemeKey, color.Menu = key, true
 		table.insert(self.ThemeRows, { Key = key, Color = color })
 	end
 
 	local menu = tab:Section({ Name = "Menu", Icon = "cube", Side = 2 })
-	local menuBind = menu:Keybind({ Name = "Menu Key", Default = self.MenuKey, NoSave = true })
+	local menuBind = menu:Keybind({ Name = "Menu Key", Default = self.MenuKey })
 	menuBind.OnKeyChanged = function() self.MenuKey = menuBind.Key end
+	menuBind.KeepsKey, menuBind.Menu = true, true
 	self.MenuBind = menuBind
-	menu:Toggle({ Name = "Watermark", Default = true, NoSave = true, Callback = function(value) self.Watermark.Visible = value end })
-	menu:Toggle({ Name = "Hotkey List", Default = true, NoSave = true, Callback = function(value) self.Hotkeys.Visible = value end })
+	menu:Toggle({ Name = "Watermark", Default = true, Callback = function(value) self.Watermark.Visible = value end }).Menu = true
+	menu:Toggle({ Name = "Hotkey List", Default = true, Callback = function(value) self.Hotkeys.Visible = value end }).Menu = true
 	self.UnlockMouseToggle = menu:Toggle({
-		Name = "Unlock Mouse", Default = self.UnlockMouse, NoSave = true,
+		Name = "Unlock Mouse", Default = self.UnlockMouse,
 		Tooltip = "Frees the cursor while the menu is open, even in first person.",
 		Callback = function(value) self:SetUnlockMouse(value) end,
 	})
-	-- saved with configs, so turning it off sticks
+	self.UnlockMouseToggle.Menu = true
 	menu:Toggle({
 		Name = "Instant Menu", Default = Instant,
 		Tooltip = "Opens and closes without a fade and drags without smoothing. Lighter on your frame rate; turn off for the animations.",
 		Callback = function(Value) self:SetInstant(Value) end,
 	})
 	if self.Version then menu:Paragraph({ Title = "Version", Text = self.Version }) end
-	menu:Dropdown({ Name = "Font", Options = FontOrder, Default = "Inter", NoSave = true, Callback = function(value) self:SetFont(value) end })
-	menu:Dropdown({ Name = "Text Weight", Options = WeightOrder, Default = BodyWeight.Name, NoSave = true, Callback = function(value) self:SetTextWeight(value) end })
+	menu:Dropdown({ Name = "Font", Options = FontOrder, Default = "Inter", Callback = function(value)
+		if (Fonts[value] or value) ~= FontFamily then self:SetFont(value) end
+	end }).Menu = true
+	menu:Dropdown({ Name = "Text Weight", Options = WeightOrder, Default = BodyWeight.Name, Callback = function(value)
+		if value ~= BodyWeight.Name then self:SetTextWeight(value) end
+	end }).Menu = true
 
 	if self.PluginsOn then self:_buildPluginSection(tab) end
 

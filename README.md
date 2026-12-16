@@ -51,6 +51,7 @@
 - Fullbright, fog, sky, clouds and color controls
 - Field of view, zoom and screen effect removals
 - Costume, body and weapon cosmetics
+- Skin changer with 3D previews, for any weapon skin in the game
 
 ### 🏃 Movement
 

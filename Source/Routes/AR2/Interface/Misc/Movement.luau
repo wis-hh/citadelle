@@ -52,9 +52,7 @@ return function(self)
 		Section:Slider({ Name = "Speed", Min = 10, Max = 2000, Default = 16, Suffix = " st/s", Flag = "Misc/Fly/Speed", DependsOn = Fly })
 		Section:Slider({ Name = "Shift Multiplier", Min = 1.5, Max = 6, Default = 3, Decimals = 1, Suffix = "x", Flag = "Misc/Fly/Boost", DependsOn = Fly })
 		Section:Slider({ Name = "Max Height", Min = 5, Max = 10000, Default = 40, Suffix = " st", Tooltip = "Studs above the ground below you.", Flag = "Misc/Fly/Height", DependsOn = Fly })
-		Section:Toggle({ Name = "Steady Shots", Default = false, Description = "Holds you still in the air while you aim or fire a gun, and keeps you aiming, so shots start where the server thinks you are. Try it if hits do not count while flying.", Flag = "Misc/Fly/Steady", DependsOn = Fly })
 		Section:Toggle({ Name = "Ignore Rubberband", Default = true, Description = "Keeps what you hold and lets you keep moving while the server says you are rubberbanding. It can still move you.", Flag = "Misc/Fly/IgnoreRubberband", DependsOn = Fly })
-		Section:Toggle({ Name = "Report Ground Position", Default = false, Description = "Tells the server you are on the ground under where you fly. Try it if you keep being rubberbanded, it may also make it worse.", Flag = "Misc/Fly/ReportGround", DependsOn = Fly })
 	end
 
 	--@ more likely to be noticed

@@ -134,9 +134,7 @@ return function(self)
 	-- added to the character, as the game reports body movers it finds there. The server can still put you back: in the
 	-- fly test, moving the root part was refused both falling and ragdolled, at 24 and up and for a jump of 100 studs.
 	-- What it did accept was hovering while it was told you had vaulted, so that is said over and over (SayVaulted).
-	-- A rubberband never slows you or lowers you. Report Ground Position also writes your state report as if you stood
-	-- under where you fly.
-	local Sprint = 24 -- the game's own fastest run (Configs/Character MoveSpeeds)
+	-- A rubberband never slows you or lowers you.
 	local LandSpeed = 24 -- how fast you are set down when fly is turned off in the air
 	local StandHeight = 3.2 -- the root's height above the floor when standing
 
@@ -253,7 +251,6 @@ return function(self)
 	-- the message the game sends when you vault: the server does not check your height for a moment after it
 	local VaultEvery = 0.8
 	local VaultedAt = 0
-	local SteadyAfter = 0.35 -- seconds after a shot that Steady Shots keeps you still
 
 	local function SayVaulted(Character)
 		if os.clock() - VaultedAt < VaultEvery then
@@ -268,17 +265,6 @@ return function(self)
 		if not Ok then
 			warn("[Citadelle] fly:", Problem)
 		end
-	end
-
-	-- aiming or firing a gun, or just after a shot
-	local function Shooting(Character)
-		local Gun = Character.EquippedItem
-		if not Gun or not Gun.FireConfig then
-			return false
-		end
-
-		return Character.AimingInput or Character.UseItemInput
-			or workspace:GetServerTimeNow() - (Gun.LastShot or 0) < SteadyAfter
 	end
 
 	local function Fly(Delta)
@@ -346,12 +332,6 @@ return function(self)
 			Move = Move.Unit * Speed
 		end
 
-		-- Steady Shots: the server is a moment behind you while you move, so a shot can start where it does not think you
-		-- are. Holding still while you aim or fire lets it catch up
-		if Flying and States["Misc/Fly/Steady"].Value and Shooting(Character) then
-			Move = Vector3.zero
-		end
-
 		local Ceiling = States["Misc/Fly/Height"].Value
 
 		if Landing or Height > Ceiling + 1 then
@@ -396,46 +376,11 @@ return function(self)
 		return Flying or Landing
 	end
 
-	-- the state report (Hooks.luau), while you fly: as if you were on the ground under you, at no more than a sprint
-	Game.FlyReport = function(Arguments)
-		if not (Flying or Landing) or not States["Misc/Fly/ReportGround"].Value then
-			return
-		end
-
-		if typeof(Arguments.RootPosition) ~= "Vector3" or typeof(Arguments.RootVelocity) ~= "Vector3" then
-			return
-		end
-
-		local Current = Game.Classes.Players.get()
-		local Character = Current and Current.Character
-		if not Character or not Character.RootPart then
-			return
-		end
-
-		local _, Ground = Below(Character)
-		if not Ground then
-			return
-		end
-
-		local Flat = Vector3.new(Arguments.RootVelocity.X, 0, Arguments.RootVelocity.Z)
-		if Flat.Magnitude > Sprint then
-			Flat = Flat.Unit * Sprint
-		end
-
-		local Position = Ground + Vector3.new(0, StandHeight - 0.2, 0)
-		-- the camera goes along, so the two stay together
-		if typeof(Arguments.Camera) == "CFrame" then
-			Arguments.Camera = Arguments.Camera + (Position - Arguments.RootPosition)
-		end
-		Arguments.RootPosition = Position
-		Arguments.RootVelocity = Flat
-	end
-
 	Base.OnCleanup(function()
 		Flying, Landing = false, false
 		Unlock()
-		Game.FlyRubberbanded, Game.FlyReport, Game.Flying = nil, nil, nil
-	end)
+		Game.FlyRubberbanded, Game.Flying = nil, nil
+		end)
 
 	--// Force kill
 	-- The client has no request to die: health is the server's, and nothing in the game's client asks for a death. What

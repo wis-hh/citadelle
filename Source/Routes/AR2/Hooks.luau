@@ -1118,11 +1118,6 @@ return function(self)
 					Arguments.LookDirection = Game.AntiAim(Arguments.LookDirection)
 				end
 
-				-- Fly's Report Ground Position (Movement.luau)
-				if Game.FlyReport then
-					Game.FlyReport(Arguments)
-				end
-
 				-- Aim While Sprinting keeps RunningInput off so the zoom stays, the speed is still a sprint's
 				if Game.SprintReport and Game.SprintReport() then
 					Arguments.RunningInput = true
