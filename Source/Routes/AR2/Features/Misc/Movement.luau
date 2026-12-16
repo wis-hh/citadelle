@@ -253,6 +253,7 @@ return function(self)
 	-- the message the game sends when you vault: the server does not check your height for a moment after it
 	local VaultEvery = 0.8
 	local VaultedAt = 0
+	local SteadyAfter = 0.35 -- seconds after a shot that Steady Shots keeps you still
 
 	local function SayVaulted(Character)
 		if os.clock() - VaultedAt < VaultEvery then
@@ -267,6 +268,17 @@ return function(self)
 		if not Ok then
 			warn("[Citadelle] fly:", Problem)
 		end
+	end
+
+	-- aiming or firing a gun, or just after a shot
+	local function Shooting(Character)
+		local Gun = Character.EquippedItem
+		if not Gun or not Gun.FireConfig then
+			return false
+		end
+
+		return Character.AimingInput or Character.UseItemInput
+			or workspace:GetServerTimeNow() - (Gun.LastShot or 0) < SteadyAfter
 	end
 
 	local function Fly(Delta)
@@ -332,6 +344,12 @@ return function(self)
 
 		if Move.Magnitude > 0.01 then
 			Move = Move.Unit * Speed
+		end
+
+		-- Steady Shots: the server is a moment behind you while you move, so a shot can start where it does not think you
+		-- are. Holding still while you aim or fire lets it catch up
+		if Flying and States["Misc/Fly/Steady"].Value and Shooting(Character) then
+			Move = Vector3.zero
 		end
 
 		local Ceiling = States["Misc/Fly/Height"].Value
@@ -447,15 +465,9 @@ return function(self)
 		local Push = States["Misc/Kill/Speed"].Value
 		local Landed
 
-		if States["Misc/Kill/Method"].Value == "Void" then
-			-- under the map: parts that fall below this height are destroyed by the engine
-			Root.CFrame = CFrame.new(Ground.X, workspace.FallenPartsDestroyHeight - 100, Ground.Z)
-			Root.AssemblyLinearVelocity = Vector3.zero
-		else
-			Root.CFrame = Root.CFrame + Vector3.new(0, States["Misc/Kill/Height"].Value, 0)
-			Root.AssemblyLinearVelocity = Vector3.new(0, -Push, 0)
-			Character.FallingStarted = Root.Position.Y
-		end
+		Root.CFrame = Root.CFrame + Vector3.new(0, States["Misc/Kill/Height"].Value, 0)
+		Root.AssemblyLinearVelocity = Vector3.new(0, -Push, 0)
+		Character.FallingStarted = Root.Position.Y
 
 		while os.clock() - Started < 9 do
 			task.wait()
@@ -487,7 +499,7 @@ return function(self)
 				if os.clock() - Landed > 0.9 then
 					return false
 				end
-			elseif States["Misc/Kill/Method"].Value ~= "Void" then
+			else
 				-- still falling: kept at the push speed or faster
 				local Velocity = Root.AssemblyLinearVelocity
 				if Velocity.Y > -Push then

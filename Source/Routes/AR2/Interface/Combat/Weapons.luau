@@ -1,6 +1,6 @@
 local Base = require("@core/Base")
 
--- Guns, ammo, melee and grenades. Targets for melee and grenades come from Aim > Selection.
+-- Guns, ammo and grenades. Targets for grenades come from Aim > Selection.
 -- How No Spread works is written where it is done, in Routes/AR2/Hooks.luau.
 return function(self)
 	local Tab = Base.Window:Tab({
@@ -34,34 +34,6 @@ return function(self)
 			Suffix = " s",
 			Tooltip = "How long after your last shot at them.",
 			Flag = "Combat/Guns/LoadTargets/Time",
-		})
-		Section:Toggle({
-			Name = "Explain Far Shots",
-			Default = false,
-			Description = "After a shot at someone far away, says where the bullet goes: on them, stopped short, out of range, or passing under or beside them.",
-			Flag = "Combat/Guns/ExplainShots",
-		})
-		local LongRange = Section:Toggle({
-			Name = "Longer Bullet Range",
-			Default = false,
-			Description = "Lets your bullets fly past the game's own limit. The server can refuse a hit from that far, and may notice it.",
-			Warning = true,
-			Flag = "Combat/Guns/LongRange",
-		})
-		LongRange:Settings():Toggle({
-			Name = "Aim Far Shots",
-			Default = true,
-			Description = "Shoot close to someone over 250 studs away and the bullet gets the drop, lead and no spread it needs to reach them.",
-			Flag = "Combat/Guns/LongRange/Aim",
-		})
-		LongRange:Settings():Slider({
-			Name = "Range",
-			Min = 2000,
-			Max = 10000,
-			Default = 6000,
-			Suffix = " st",
-			Tooltip = "How far a bullet flies before it ends.",
-			Flag = "Combat/Guns/LongRange/Distance",
 		})
 		local NoRecoil = Section:Toggle({
 			Name = "No Recoil",
@@ -97,27 +69,15 @@ return function(self)
 		local Instant = Section:Toggle({
 			Name = "Instant Hit",
 			Default = false,
-			Description = "Bullets hit sooner. Pick how below.",
+			Description = "Bullets land the moment you fire. The server is told about the hit after, see Match Travel Time.",
 			Flag = "Combat/Guns/InstantHit",
 		})
-		local Method = Section:Segmented({
-			Name = "Method",
-			Options = { "Delayed Packet", "Server Time", "Bullet Velocity" },
-			Default = "Delayed Packet",
-			Tooltip = "Delayed Packet: lands at once on your screen, the server is told later. Server Time: lands at once and is sent at once, stamped as fired earlier. Bullet Velocity: a faster bullet, sent as it lands.",
-			Flag = "Combat/Guns/InstantMode",
-			DependsOn = Instant,
-		})
-		local function Delayed()
-			return Instant.Value and Method.Value == "Delayed Packet"
-		end
-
 		local Match = Section:Toggle({
 			Name = "Match Travel Time",
 			Default = true,
 			Description = "Holds the hit back from the server until the bullet would really have got there, so it does not arrive too fast. Damage numbers and the kill come that much later, the impact on your screen does not.",
 			Flag = "Combat/Guns/InstantDelay",
-			DependsOn = Delayed,
+			DependsOn = Instant,
 		})
 		Section:Slider({
 			Name = "Travel Time",
@@ -125,24 +85,11 @@ return function(self)
 			Max = 100,
 			Default = 100,
 			Suffix = "%",
-			Tooltip = "How much of the flight the hit is held for, or with Server Time how far back the shot is stamped. The server may refuse a hit with too little.",
+			Tooltip = "How much of the flight the hit is held for. The server may refuse a hit with too little.",
 			Flag = "Combat/Guns/InstantDelay/Share",
 			-- a plain DependsOn = Match would leave it up with its toggle hidden
 			DependsOn = function()
-				return (Delayed() and Match.Value) or (Instant.Value and Method.Value == "Server Time")
-			end,
-		})
-		Section:Slider({
-			Name = "Velocity",
-			Min = 1.5,
-			Max = 10,
-			Default = 3,
-			Decimals = 1,
-			Suffix = "x",
-			Tooltip = "How many times the gun's own bullet speed. The server may refuse a hit that arrives too fast, so start low.",
-			Flag = "Combat/Guns/InstantVelocity",
-			DependsOn = function()
-				return Instant.Value and Method.Value == "Bullet Velocity"
+				return Instant.Value and Match.Value
 			end,
 		})
 		local Wallbang = Section:Toggle({
@@ -213,55 +160,6 @@ return function(self)
 			Default = false,
 			Description = "Picks up ammo within reach when you have room for it.",
 			Flag = "Combat/Guns/GrabAmmo",
-		})
-	end
-
-	--@ melee
-	do
-		local Section = Tab:Section({ Name = "Melee", Icon = "wrench", Side = 2, Collapsible = true })
-
-		Section:Toggle({
-			Name = "Melee Aura",
-			Default = false,
-			Description = "Swings your melee weapon whenever a target is within reach.",
-			Flag = "Combat/Melee/Aura",
-		})
-		Section:Toggle({
-			Name = "Shove Aura",
-			Default = false,
-			Description = "Shoves the nearest target within about 4 studs.",
-			Flag = "Combat/Melee/ShoveAura",
-		})
-
-		local BurstMelee = Section:Toggle({ Name = "Burst Melee", Default = false, Description = "Sends several hits for each swing that has a target. The server may drop the extra ones.", Flag = "Combat/Melee/Burst" })
-		Section:Slider({ Name = "Hits", Min = 2, Max = 5, Default = 2, Flag = "Combat/Melee/BurstHits", DependsOn = BurstMelee })
-		local Reach = Section:Toggle({
-			Name = "Long Reach",
-			Default = false,
-			Description = "Hits targets further away. The server may check the distance.",
-			Flag = "Combat/Melee/Reach",
-		})
-		Section:Number({
-			Name = "Reach",
-			Min = 4,
-			Max = 30,
-			Step = 1,
-			Default = 12,
-			Suffix = " st",
-			Tooltip = "How far from you a target can be hit.",
-			Flag = "Combat/Melee/ReachStuds",
-			DependsOn = Reach,
-		})
-		Section:Number({
-			Name = "Reported Gap",
-			Min = 0,
-			Max = 10,
-			Step = 0.5,
-			Default = 3,
-			Suffix = " st",
-			Tooltip = "How far in front of the target the reported hit starts.",
-			Flag = "Combat/Melee/ReportedGap",
-			DependsOn = Reach,
 		})
 	end
 

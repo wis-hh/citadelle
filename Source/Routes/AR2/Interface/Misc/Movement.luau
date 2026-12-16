@@ -39,12 +39,9 @@ return function(self)
 		Section:Toggle({ Name = "No Jump Cooldown", Default = false, Description = "No pause between jumps, also not the longer one in a fight. The server may count them.", Warning = true, Flag = "Misc/Actions/NoJumpCooldown" })
 		Section:Toggle({ Name = "Inventory Move", Default = false, Description = "Walk, sprint and jump with the inventory open. The server may notice movement while a menu is up.", Warning = true, Flag = "Misc/Actions/InventoryMove" })
 		Section:Toggle({ Name = "Instant Vault",Default = false, Description = "Vaults and ledge climbs finish much faster.", Warning = true, Flag = "Misc/Actions/InstantVault" })
-		Section:Toggle({ Name = "Instant Climb", Default = false, Description = "Snaps onto and off ladders. Climbing speed stays the same.", Warning = true, Flag = "Misc/Actions/InstantClimb" })
 		Section:Toggle({ Name = "Ladder And Seat Equip", Default = false, Description = "Keeps what you hold when you get on a ladder or into a vehicle, and lets you take out, use, aim and reload there. The server may refuse what you take out or reload there; a gun already in your hands is the safest.", Warning = true, Flag = "Misc/Actions/LadderEquip" })
 		Section:Toggle({ Name = "Use While Falling", Default = false, Description = "Falling no longer cancels reloads and consumables.", Flag = "Misc/Actions/UseFalling" })
 		Section:Toggle({ Name = "No Swim Limits", Default = false, Description = "Water is treated as ground: shoot, aim and use items in it. Others see you walk, and the server may refuse.", Warning = true, Flag = "Misc/Actions/NoSwim" })
-		local Fast = Section:Toggle({ Name = "Fast Use", Default = false, Description = "Food, drinks and medical items finish sooner. The server may refuse one used too fast, so start low.", Flag = "Misc/Actions/FastUse" })
-		Section:Slider({ Name = "Use Speed", Min = 1.1, Max = 4, Default = 1.5, Decimals = 1, Suffix = "x", Flag = "Misc/Actions/FastUseSpeed", DependsOn = Fast })
 	end
 
 	--@ fly
@@ -55,6 +52,7 @@ return function(self)
 		Section:Slider({ Name = "Speed", Min = 10, Max = 2000, Default = 16, Suffix = " st/s", Flag = "Misc/Fly/Speed", DependsOn = Fly })
 		Section:Slider({ Name = "Shift Multiplier", Min = 1.5, Max = 6, Default = 3, Decimals = 1, Suffix = "x", Flag = "Misc/Fly/Boost", DependsOn = Fly })
 		Section:Slider({ Name = "Max Height", Min = 5, Max = 10000, Default = 40, Suffix = " st", Tooltip = "Studs above the ground below you.", Flag = "Misc/Fly/Height", DependsOn = Fly })
+		Section:Toggle({ Name = "Steady Shots", Default = false, Description = "Holds you still in the air while you aim or fire a gun, and keeps you aiming, so shots start where the server thinks you are. Try it if hits do not count while flying.", Flag = "Misc/Fly/Steady", DependsOn = Fly })
 		Section:Toggle({ Name = "Ignore Rubberband", Default = true, Description = "Keeps what you hold and lets you keep moving while the server says you are rubberbanding. It can still move you.", Flag = "Misc/Fly/IgnoreRubberband", DependsOn = Fly })
 		Section:Toggle({ Name = "Report Ground Position", Default = false, Description = "Tells the server you are on the ground under where you fly. Try it if you keep being rubberbanded, it may also make it worse.", Flag = "Misc/Fly/ReportGround", DependsOn = Fly })
 	end
@@ -298,14 +296,6 @@ return function(self)
 			Warning = true,
 			Flag = "Misc/Respawn/Enabled",
 		})
-		Section:Dropdown({
-			Name = "Kill Method",
-			Options = { "Fall", "Void" },
-			Default = "Fall",
-			Multi = false,
-			Tooltip = "Fall: thrown up and dropped. Void: sent under the map to be destroyed. Void is a guess: if the server does not notice, you can be left without a body and have to rejoin.",
-			Flag = "Misc/Kill/Method",
-		})
 		Section:Slider({
 			Name = "Fall Height",
 			Min = 100,
@@ -314,8 +304,6 @@ return function(self)
 			Suffix = " st",
 			Tooltip = "How high you are thrown. A smaller jump is less likely to be rubberbanded, a bigger fall hurts more.",
 			Flag = "Misc/Kill/Height",
-			DependsOn = "Misc/Kill/Method",
-			DependsValue = "Fall",
 		})
 		Section:Slider({
 			Name = "Fall Speed",
@@ -325,8 +313,6 @@ return function(self)
 			Suffix = " st/s",
 			Tooltip = "How fast you are thrown down, and the least speed you keep until you land. Faster kills sooner and in fewer tries, a speed the server will not accept is rubberbanded.",
 			Flag = "Misc/Kill/Speed",
-			DependsOn = "Misc/Kill/Method",
-			DependsValue = "Fall",
 		})
 		Section:Button({
 			Name = "Force Kill",

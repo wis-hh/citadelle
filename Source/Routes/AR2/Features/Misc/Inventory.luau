@@ -25,21 +25,14 @@ return function(self)
 	local Actions = {}
 	Game.Inventory = Actions
 
-	--@ interact: long reach and through walls
+	--@ interact through walls
 	-- Every interactable is a table made by Interactables.new and its instance carries the "__Interactable" tag, so
-	-- they can all be reached through CollectionService and Interactables.find. The game reads two things off each one:
-	--  * MaxDistance (default 10) for how far away it can be used, and the scan only looks 13 studs around you for
-	--    things to check, except for those added with SetRanged, which are checked at any distance up to MaxDistance
-	--  * SightParts, a list of parts whose position it must be able to see. With only your own root part in it, the
-	--    line of sight check is from you to yourself and always passes.
-	-- Both are plain fields on the table, so setting them takes priority over the values the Interact Config gives,
-	-- and clearing them puts the game's own value back.
-	-- The game makes some ranged itself (inspecting a player, Interface/Inspect), those are left ranged on restore.
+	-- they can all be reached through CollectionService and Interactables.find. The game has to see every part in its
+	-- SightParts before it can be used. With only your own root part in that list, the line of sight check is from you
+	-- to yourself and always passes. It is a plain field on the table, so setting it takes priority over the value the
+	-- Interact Config gives, and clearing it puts the game's own value back.
 	local Changed = setmetatable({}, { __mode = "k" })
-
-	local function IsRanged(Interactable)
-		return table.find(Interactables.getRanged(), Interactable) ~= nil
-	end
+	local Near = 30 -- studs: the game only looks 13 studs around you for things to use
 
 	local function Restore(Interactable)
 		local Saved = Changed[Interactable]
@@ -49,70 +42,37 @@ return function(self)
 
 		Changed[Interactable] = nil
 		pcall(function()
-			Interactable.MaxDistance = Saved.Distance
 			Interactable.SightParts = Saved.Sight
-			if Saved.Ranged and not Saved.WasRanged then
-				Interactable:SetRanged(false)
-			end
 		end)
 	end
 
-	local function Apply(Interactable, Root, Long, Reach, Walls)
-		local Saved = Changed[Interactable]
-
-		if not Saved then
-			Saved = {
-				Distance = rawget(Interactable, "MaxDistance"),
-				-- what the game uses now, its Interact Config included, so the reach is never made shorter
-				Default = Interactable.MaxDistance or 10,
-				Sight = rawget(Interactable, "SightParts"),
-				Ranged = false,
-				WasRanged = IsRanged(Interactable),
-			}
-			Changed[Interactable] = Saved
+	local function Apply(Interactable, Root)
+		if not Changed[Interactable] then
+			Changed[Interactable] = { Sight = rawget(Interactable, "SightParts") }
 		end
 
-		if Long then
-			Interactable.MaxDistance = math.max(Reach, Saved.Default)
-			if not Saved.Ranged then
-				Saved.Ranged = true
-				Interactable:SetRanged(true)
-			end
-		else
-			Interactable.MaxDistance = Saved.Distance
-			if Saved.Ranged then
-				Saved.Ranged = false
-				if not Saved.WasRanged then
-					Interactable:SetRanged(false)
-				end
-			end
-		end
-
-		Interactable.SightParts = if Walls then { Root } else Saved.Sight
+		Interactable.SightParts = { Root }
 	end
 
 	Tracker.NewThread(function()
 		while true do
 			task.wait(0.5)
 
-			local Long = States["Misc/Interact/Long"].Value
 			local Walls = States["Misc/Interact/Walls"].Value
 			local Character = GetCharacter()
 			local Root = Character and Character.RootPart
 			Root = Root or (Character and Character.Instance and Character.Instance:FindFirstChild("HumanoidRootPart"))
 
-			if (Long or Walls) and Root then
-				local Reach = States["Misc/Interact/Reach"].Value
-
+			if Walls and Root then
 				for _, Instance in CollectionService:GetTagged("__Interactable") do
 					local Interactable = Interactables.find(Instance)
 
-					-- only the ones within reach of you, the rest are left to the game
+					-- only the ones near you, the rest are left to the game
 					if Interactable then
 						local Ok, Position = pcall(Interactable.GetPosition, Interactable)
 
-						if Ok and Position and (Position - Root.Position).Magnitude <= math.max(Reach, 13) + 10 then
-							pcall(Apply, Interactable, Root, Long, Reach, Walls)
+						if Ok and Position and (Position - Root.Position).Magnitude <= Near then
+							pcall(Apply, Interactable, Root)
 						else
 							Restore(Interactable)
 						end

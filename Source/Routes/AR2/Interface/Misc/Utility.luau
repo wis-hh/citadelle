@@ -14,7 +14,6 @@ return function(self)
 	--@ session
 	do
 		local Section = Tab:Section({ Name = "Session", Icon = "gear", Side = 1 })
-		Section:Toggle({ Name = "Anti AFK", Default = false, Description = "Stops Roblox kicking you after 20 minutes idle.", Flag = "Misc/AntiAFK" })
 		Section:Toggle({ Name = "Join Alerts", Default = false, Tooltip = "A notification when someone joins or leaves.", Flag = "Misc/JoinAlerts" })
 		local Staff = Section:Toggle({
 			Name = "Staff Alert",
@@ -99,13 +98,5 @@ return function(self)
 				Developer = Color3.fromRGB(230, 88, 88),
 			},
 		})
-	end
-
-	--@ watermark
-	do
-		local Section = Tab:Section({ Name = "Watermark", Icon = "layout", Side = 2, Description = "Live numbers at the end of the menu's watermark" })
-
-		Section:Toggle({ Name = "Frame Rate", Default = false, Tooltip = "Frames per second, averaged over half a second.", Flag = "Misc/FrameRate" })
-		Section:Toggle({ Name = "Ping", Default = false, Tooltip = "Round trip time to the server.", Flag = "Misc/Ping" })
 	end
 end

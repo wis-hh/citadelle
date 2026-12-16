@@ -9,7 +9,7 @@ local Marked = "Citadelle/players.json"
 -- Two tabs. Aimbot holds everything that picks or hits a target, Hit Effects what shows and sounds where your shots went: bullet
 -- tracers, hit notifications and hit sounds. Each feature is one toggle and its tuning sits behind the toggle's cog, so
 -- a tab reads as a list of features. The Selection section says who gets targeted, for silent aim, camera aim, the
--- trigger bot, melee and grenades, and holds the player list: whitelisted people never are, marked ones come first.
+-- trigger bot and grenades, and holds the player list: whitelisted people never are, marked ones come first.
 -- Not offered: AR2 has no downed state and no safe zones, and the client is never sent other players' health.
 return function(self)
 	local Tab = Base.Window:Tab({
@@ -285,7 +285,7 @@ return function(self)
 
 	--@ selection, shared by every aim feature
 	do
-		local Section = Tab:Section({ Name = "Selection", Icon = "search", Side = 2, Description = "Used by every aim, melee and grenade feature" })
+		local Section = Tab:Section({ Name = "Selection", Icon = "search", Side = 2, Description = "Used by every aim and grenade feature" })
 
 		Section:Chips({
 			Name = "Checks",
@@ -456,14 +456,6 @@ return function(self)
 			Description = "Marks where shots are aimed after prediction.",
 			Flag = "Combat/Aim/PredictionPoint",
 		})
-
-		local Info = Section:Toggle({
-			Name = "Target Info",
-			Default = false,
-			Description = "The current target's name under the crosshair.",
-			Flag = "Combat/Info/Enabled",
-		})
-		Info:Settings():Toggle({ Name = "Show Distance", Default = true, Tooltip = "Adds the distance in studs.", Flag = "Combat/Info/Distance" })
 
 		Section:Toggle({
 			Name = "Target Card",

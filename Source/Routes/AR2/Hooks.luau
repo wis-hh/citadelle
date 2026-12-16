@@ -201,26 +201,12 @@ return function(self)
 	-- Fire hook), where it landed, the muzzle velocity and the drop: |Landing - Origin - Gravity * T^2| = Speed * T.
 	local InstantHit = false
 	local InstantSlice = 10 -- seconds of flight run at once
-	local Velocity = false -- the bullet's own view of Globals is in place (below), so its speed can be raised
-
-	-- Instant Hit is one of three kinds, nil when it is off. "Delayed Packet" is the above: the bullet lands at once on
-	-- your side and the hit is held back from the server. "Server Time" lands the same way but holds nothing back: the
-	-- shot is stamped as fired one flight time ago (see the Fire hook), so the hit is already due. "Bullet Velocity" is
-	-- the game's own flight, only faster: it still takes time and drops, less of both, and the hit is sent as it lands
-	local function InstantKind(): string?
-		return if States["Combat/Guns/InstantHit"].Value then States["Combat/Guns/InstantMode"].Value else nil
-	end
 
 	-- whether your bullets land the moment you fire
 	local function AtOnce(): boolean
-		local Kind = InstantKind()
-
-		return InstantHit and (Kind == "Delayed Packet" or Kind == "Server Time")
+		return InstantHit and States["Combat/Guns/InstantHit"].Value
 	end
 
-	local function VelocityScale(): number
-		return if Velocity and InstantKind() == "Bullet Velocity" then States["Combat/Guns/InstantVelocity"].Value else 1
-	end
 	local InstantShots = {} -- ShotSeed = { Origin, Gun, Time }
 	local FlightGlobals = nil
 
@@ -259,45 +245,6 @@ return function(self)
 		end
 
 		return Time
-	end
-
-	-- how far your bullets fly: the game's own limit, or farther with Longer Bullet Range
-	local function BulletRange(): number
-		local Own = Game.Configs.Globals.ShotMaxDistance or 3000
-
-		if States["Combat/Guns/LongRange"].Value then
-			return math.max(Own, States["Combat/Guns/LongRange/Distance"].Value)
-		end
-
-		return Own
-	end
-
-	-- seconds until the bullet of a shot fired now would hit something, nil when it would hit nothing
-	local function FlightTo(Class, Gun, Origin, Direction): number?
-		local Velocity = Direction.Unit * Game.MuzzleSpeed(Gun)
-		local Gravity = Vector3.new(0, Game.Configs.Globals.ProjectileGravity, 0)
-		local Ignore = { Class.Instance, workspace:FindFirstChild("Effects"), Targeting.Vehicle }
-		local Limit = BulletRange()
-		local From, Travelled, Step = Origin, 0, 1 / 30
-
-		for Index = 1, 360 do
-			local Time = Index * Step
-			local To = Origin + Velocity * Time + Gravity * Time ^ 2
-			local Part, Point = Game.Libraries.Raycasting:BulletCastLight(Ray.new(From, To - From), table.clone(Ignore))
-
-			if Part then
-				return Time - Step * (1 - (Point - From).Magnitude / (To - From).Magnitude)
-			end
-
-			Travelled += (To - From).Magnitude
-			if Travelled > Limit then
-				break
-			end
-
-			From = To
-		end
-
-		return nil
 	end
 
 	do
@@ -363,9 +310,7 @@ return function(self)
 				local PacketStandIn = setmetatable({
 					Encode = function(_, Name, Arguments, ...)
 						if Name == "BulletImpact" and type(Arguments) == "table"
-							-- with Server Time this waits only for what the shot could not be stamped back by
-							and (InstantKind() == "Server Time"
-								or (InstantKind() == "Delayed Packet" and States["Combat/Guns/InstantDelay"].Value))
+							and States["Combat/Guns/InstantHit"].Value and States["Combat/Guns/InstantDelay"].Value
 						then
 							local Ok, Flight = pcall(FlightTime, Arguments)
 							local Seed = Arguments.ShotSeed
@@ -397,51 +342,14 @@ return function(self)
 			warn("[Citadelle] instant hit: could not find castLocalBullet's RunService in Bullets.Fire")
 		end
 
-		--// Longer bullet range
-		-- castLocalBullet ends a bullet once it has flown Globals.ShotMaxDistance. It is given its own view of Globals
-		-- that answers with more, so the game's table and everything else reading it stay as they are. A hit from farther
-		-- than the game's own limit is reported like any other, whether the server takes it is its call.
-		local Globals = Game.Configs.Globals
-		local Extended = false
-
-		if typeof(CastLocalBullet) == "function" then
-			for Index, Value in debug.getupvalues(CastLocalBullet) do
-				if rawequal(Value, Globals) then
-					debug.setupvalue(CastLocalBullet, Index, setmetatable({}, {
-						__index = function(_, Key)
-							if Key == "ShotMaxDistance" then
-								return BulletRange()
-							elseif Key == "MuzzleVelocityMod" then
-								-- read once, as the bullet starts
-								return Globals.MuzzleVelocityMod * VelocityScale()
-							end
-
-							return Globals[Key]
-						end,
-					}))
-					Base.OnCleanup(function()
-						pcall(debug.setupvalue, CastLocalBullet, Index, Globals)
-					end)
-					Extended = true
-					Velocity = true
-					break
-				end
-			end
-		end
-
-		if not Extended then
-			warn("[Citadelle] longer bullet range and bullet velocity: could not find Globals in castLocalBullet")
-		end
 	end
 
 	-- camera aim leads its target the same way silent aim does, and lands the same: with instant hit the bullet is there
 	-- at once, so neither leads
-	-- not for Bullet Velocity: with more velocity the bullet still takes time, so shots still lead
 	Game.InstantHitActive = AtOnce
-	Game.VelocityScale = VelocityScale
 
 	Base.OnCleanup(function()
-		Game.InstantHitActive, Game.VelocityScale = nil, nil
+		Game.InstantHitActive = nil
 	end)
 
 	--// Wallbang
@@ -518,7 +426,7 @@ return function(self)
 		local Globals = Game.Configs.Globals
 		local Velocity = Direction.Unit * Game.MuzzleSpeed(Gun)
 		local Gravity = Vector3.new(0, Globals.ProjectileGravity, 0)
-		local MaxDistance = BulletRange()
+		local MaxDistance = Globals.ShotMaxDistance or 3000
 		local MaxWalls = States["Combat/Guns/Wallbang/Max"].Value
 
 		local Near = FarthestTarget(Class, Origin, Velocity, Gravity)
@@ -722,8 +630,7 @@ return function(self)
 		Tracker.Connection(RunService.Heartbeat:Connect(function()
 			if not (States["Combat/Silent/Enabled"].Value or States["Combat/Aim/Enabled"].Value
 				or States["Combat/Aim/PredictionPoint"].Value
-				or States["Combat/Grenades/ThrowAim"].Value or States["Combat/Rage/Enabled"].Value
-				or States["Combat/Guns/LongRange"].Value)
+				or States["Combat/Grenades/ThrowAim"].Value or States["Combat/Rage/Enabled"].Value)
 			then
 				return
 			end
@@ -757,18 +664,17 @@ return function(self)
 	-- while after you shoot at someone far off, the chunks around them are kept along with the ones around you, and their
 	-- character is drawn and animated as if it were near. Both are the game's own loading and nothing is sent: how often
 	-- the server tells you where they are is its own rule.
-	local NoteVictim, AimFar
+	local NoteVictim
 	do
 		local World = Game.Libraries.World
 		local Kept = {} -- character model -> os.clock() until which it is kept
 		local Most = 3 -- at once: every one is another piece of the map to build
 		local AimedWithin = math.rad(3)
-		local AimAssistWithin = math.rad(1.5) -- narrower: this one moves the shot
 		local Folders = { "Characters", "Zombies" }
 
 		-- who a shot along Direction is meant for: the far body nearest to it, seen from above. Height is let through more
 		-- widely, as the shot is aimed above a far target to make up for the drop
-		local function Victim(Class, Origin, Direction, Within)
+		local function Victim(Class, Origin, Direction)
 			local Heading = Vector3.new(Direction.X, 0, Direction.Z)
 			if Heading.Magnitude < 1e-3 then
 				return nil
@@ -776,7 +682,7 @@ return function(self)
 			Heading = Heading.Unit
 
 			local Far = World:GetDistance("ElementDetail")
-			local Best, BestAngle = nil, Within or AimedWithin
+			local Best, BestAngle = nil, AimedWithin
 
 			for _, Name in Folders do
 				local Folder = workspace:FindFirstChild(Name)
@@ -813,165 +719,20 @@ return function(self)
 			return Best
 		end
 
-		-- Aim Far Shots: a shot fired close to a far body is given the drop and the lead it needs to reach it, the way
-		-- silent aim works them out. Changes Arguments[5], true when it did
-		AimFar = function(Arguments)
-			local Class, Gun, Origin, Direction = Arguments[1], Arguments[3], Arguments[4], Arguments[5]
-			if type(Class) ~= "table" or type(Gun) ~= "table" or not Gun.FireConfig
-				or typeof(Origin) ~= "Vector3" or typeof(Direction) ~= "Vector3"
-			then
-				return false
-			end
-
-			local Model = Victim(Class, Origin, Direction, AimAssistWithin)
-			if not Model then
-				return false
-			end
-
-			-- never your squad or anyone marked as a friend
-			local Player = Players:GetPlayerFromCharacter(Model)
-			if not Targeting.Allowed(Player, Model) or (Player and Game.Interface.PlayerList:IsSquadCharacter(Model)) then
-				return false
-			end
-
-			local Part = Model:FindFirstChild("UpperTorso") or Model:FindFirstChild("HumanoidRootPart")
-			local Globals = Game.Configs.Globals
-			local Speed = Game.MuzzleSpeed(Gun)
-			local Instant = AtOnce()
-			local Lead = if Instant then nil else Game.GetLead(Model, Class.Instance)
-
-			local Aim = Ballistics.Solve(Origin, Part.Position, Lead, Speed, Vector3.new(0, Globals.ProjectileGravity, 0))
-			if not Aim then
-				return false
-			end
-
-			Arguments[5] = Aim
-			return true
-		end
-
 		-- the game asks for the map once a second, this is just sooner
 		local function Refresh()
 			pcall(World.Set, World, workspace.CurrentCamera.CFrame.Position, "Camera", 1)
 		end
 
-		-- the distance from Point to the piece of flight between From and To, and the nearest place on it
-		local function Off(From, To, Point)
-			local Step = To - From
-			local Along = math.clamp((Point - From):Dot(Step) / math.max(Step:Dot(Step), 1e-6), 0, 1)
-			local Near = From + Step * Along
-
-			return (Point - Near).Magnitude, Near
-		end
-
-		-- where the bullet of a far shot goes: the game's own flight (castLocalBullet: steps of 1/60s, the drop added),
-		-- cast step by step with the game's own bullet cast
-		local function Explain(Class, Gun, Origin, Direction, Model)
-			local Root = Model:FindFirstChild("HumanoidRootPart")
-			if not Root or type(Gun) ~= "table" or not Gun.FireConfig then
-				return nil
-			end
-
-			local Globals = Game.Configs.Globals
-			local Velocity = Direction.Unit * Game.MuzzleSpeed(Gun)
-			local Gravity = Vector3.new(0, Globals.ProjectileGravity, 0)
-			local Limit = BulletRange()
-			local Aimed = Root.Position
-			local Away = math.round((Aimed - Origin).Magnitude)
-
-			local From, Travelled = Origin, 0
-			local Best, BestPoint = math.huge, Origin
-			local Ignore = { Class.Instance, workspace:FindFirstChild("Effects"), Targeting.Vehicle }
-
-			for Index = 1, 600 do
-				local Time = Index / 60
-				local To = Origin + Velocity * Time + Gravity * Time ^ 2
-				local Part, Point = Game.Libraries.Raycasting:BulletCastLight(Ray.new(From, To - From), table.clone(Ignore))
-				local Reached = if Part then Point else To
-
-				if Part and Part:IsDescendantOf(Model) then
-					return `On target at {Away} st: the bullet reaches them. No damage now means the server refused it.`
-				end
-
-				local Distance, Near = Off(From, Reached, Aimed)
-				if Distance < Best then
-					Best, BestPoint = Distance, Near
-				end
-
-				Travelled += (Reached - From).Magnitude
-
-				-- past them already, whatever it does next
-				if Best < math.huge and (Reached - Origin).Magnitude > Away + 10 then
-					break
-				end
-
-				if Part then
-					return `Stopped {math.round(Travelled)} st out by {Part.Name}, they are {Away} st away.`
-				end
-
-				if Travelled > Limit then
-					return `Out of range: bullets end after {math.round(Limit)} st, they are {Away} st away.`
-				end
-
-				From = To
-			end
-
-			local Under = math.round(Aimed.Y - BestPoint.Y)
-			local Where = if Under >= 2 then `{Under} st under them (bullet drop)`
-				elseif Under <= -2 then `{-Under} st over them`
-				else `{math.round(Best)} st beside them`
-
-			return `Missed at {Away} st: the bullet passes {Where}.`
-		end
-
-		local ToldAt = 0
-
-		local function Tell(Class, Gun, Origin, Direction, Model, Steadied)
-			if os.clock() - ToldAt < 1.5 then
-				return
-			end
-
-			local Text = Explain(Class, Gun, Origin, Direction, Model)
-			if not Text then
-				return
-			end
-			ToldAt = os.clock()
-
-			-- the cone the pellets are picked from, at their distance
-			local Camera = Game.Libraries.Cameras:GetCamera("Character")
-			local Spread = not Steadied and not States["Combat/Guns/NoSpread"].Value and Camera
-				and Game.Libraries.Bullets:GetSpreadAngle(Class, Camera)
-
-			if type(Spread) == "number" then
-				local Wide = math.tan(Spread) * (Model.HumanoidRootPart.Position - Origin).Magnitude
-				if Wide >= 3 then
-					Text ..= ` Your spread is up to {math.round(Wide)} st wide there.`
-				end
-			end
-
-			Base.Notify(Text, "target")
-		end
-
-		-- Looked is where you were pointing, for a shot Aim Far Shots moved: who it was for is read from that
-		local function Keep(Class, Gun, Origin, Direction, Looked)
-			local Loading = States["Combat/Guns/LoadTargets"].Value
-			local Telling = States["Combat/Guns/ExplainShots"].Value
-
-			if not (Loading or Telling) or type(Class) ~= "table"
+		local function Keep(Class, Gun, Origin, Direction)
+			if not States["Combat/Guns/LoadTargets"].Value or type(Class) ~= "table"
 				or typeof(Origin) ~= "Vector3" or typeof(Direction) ~= "Vector3"
 			then
 				return
 			end
 
-			local Model = Victim(Class, Origin, if typeof(Looked) == "Vector3" then Looked else Direction)
+			local Model = Victim(Class, Origin, Direction)
 			if not Model then
-				return
-			end
-
-			if Telling then
-				Tell(Class, Gun, Origin, Direction, Model, Looked ~= nil)
-			end
-
-			if not Loading then
 				return
 			end
 
@@ -1074,29 +835,6 @@ return function(self)
 
 	do --@ silent aim and always suppressed, both change what the game is given for one shot
 		local Fire
-		local Earlier = 0 -- seconds the shot being fired is stamped back by, see below
-		local Stamping = false -- Fire reads its time through the stand-in
-		local Unchanged = false -- said once that it did not
-		local LastStamp = 0 -- the stamp of the shot before
-		local FireRateNames = { Semiautomatic = "SemiFireRate", Automatic = "AutoFireRate", Burst = "BurstFireRate" }
-
-		-- the gun's own time between two shots, as Abstracts/ItemInitializers/Firearm works it out
-		local function ShotGap(Gun)
-			local Config = Gun.FireConfig
-			local Delay = 60 / (Config[FireRateNames[Gun.FireMode]] or Config.FireRate or 100)
-
-			return if Gun.FireMode == "Burst" then Delay * (Config.BurstFireRateModifier or 0.6) else Delay
-		end
-
-		-- "Server Time" instant hit. Bullets.Fire stamps a shot with workspace:GetServerTimeNow(), and that stamp (the shot
-		-- seed, which also picks its spread) is all the server is told about when it was fired. Fire is given its own view
-		-- of workspace, whose clock reads Earlier seconds back: the flight the bullet is about to make. Spread stays in
-		-- step, since both sides work it out from the same stamp. Whether the server takes a stamp from the past is its
-		-- call. Only Fire sees this clock, the game's workspace is left alone.
-		-- Two things keep the gun's rate as it was. The game times the next shot from what Fire returns, so it is handed
-		-- the real time and not the stamp: a stamp in the past would let it fire again at once, every frame. And a stamp
-		-- is never closer to the one before than the gun can fire, or the server would see it shooting too fast; what
-		-- that takes off is waited out before the hit is sent (the Encode stand-in above).
 
 		Fire = Hooks.new(Bullets.Fire, function(self, ...)
 			local Rage = States["Combat/Rage/Enabled"].Value
@@ -1109,11 +847,7 @@ return function(self)
 				then { Pellets = math.max(Gun.FireConfig.PelletCount or 1, 1) }
 				else nil
 
-			local Assist = States["Combat/Guns/LongRange"].Value and States["Combat/Guns/LongRange/Aim"].Value
-
-			local Stamp = Stamping and InstantHit and InstantKind() == "Server Time"
-
-			if not Silent and not Suppress and not Penetrate and not Assist and not Stamp then
+			if not Silent and not Suppress and not Penetrate then
 				local Seed = Fire(self, ...)
 				NoSpreadShot = nil
 
@@ -1126,25 +860,8 @@ return function(self)
 
 			local Arguments = table.pack(...)
 
-			local Aimed, Looked = Arguments[5], nil
-
 			if Silent then
 				Redirect(Arguments)
-			end
-
-			-- silent aim's own choice comes first
-			if Assist and Arguments[5] == Aimed then
-				local Ok, Did = pcall(AimFar, Arguments)
-
-				if not Ok then
-					warn("[Citadelle] aim far shot:", Did)
-				elseif Did then
-					Looked = Aimed
-
-					-- at that range the spread alone would miss by tens of studs
-					local Held = Arguments[3]
-					NoSpreadShot = NoSpreadShot or { Pellets = math.max(Held.FireConfig.PelletCount or 1, 1) }
-				end
 			end
 
 			-- after silent aim, so the path traced is the one the bullet will take
@@ -1167,42 +884,12 @@ return function(self)
 				end)
 			end
 
-			-- after everything that turns the shot or opens its way, so the flight is the one it will make
-			local Real = nil
-
-			if Stamp then
-				Real = workspace:GetServerTimeNow()
-
-				local Ok, Error = pcall(function()
-					local Flight = FlightTo(Arguments[1], Arguments[3], Arguments[4], Arguments[5])
-					if Flight then
-						local Wanted = math.min(Flight * States["Combat/Guns/InstantDelay/Share"].Value / 100, 12)
-						Earlier = math.clamp(Real - LastStamp - ShotGap(Arguments[3]), 0, Wanted)
-					end
-				end)
-				if not Ok then
-					warn("[Citadelle] server time:", Error)
-				end
-			end
-
 			local Results = table.pack(pcall(Fire, self, table.unpack(Arguments, 1, Arguments.n)))
-			local Asked = Earlier
-			Earlier, NoSpreadShot = 0, nil
+			NoSpreadShot = nil
 
-			if Results[1] and Asked > 0.1 and not Unchanged and type(Results[2]) == "number"
-				and workspace:GetServerTimeNow() - Results[2] < Asked / 2
-			then
-				Unchanged = true
-				Base.Notify({ Text = "Server Time could not change the shot's time here, use Delayed Packet", Icon = "info" })
-			end
 			if Results[1] then
-				LastStamp = Results[2]
 				NoteShot(Results[2], Arguments[3], Arguments[4])
-				NoteVictim(Arguments[1], Arguments[3], Arguments[4], Arguments[5], Looked)
-
-				if Real then
-					Results[2] = Real
-				end
+				NoteVictim(Arguments[1], Arguments[3], Arguments[4], Arguments[5])
 			end
 
 			if Suppress and type(Gun) == "table" then
@@ -1217,22 +904,6 @@ return function(self)
 
 			return table.unpack(Results, 2, Results.n)
 		end).Reference
-
-		local Ok, Error = pcall(function()
-			local Own, World = getfenv(Fire), workspace
-			local Clock = setmetatable({
-				GetServerTimeNow = function()
-					return World:GetServerTimeNow() - Earlier
-				end,
-			}, { __index = World })
-
-			setfenv(Fire, setmetatable({ workspace = Clock }, { __index = Own, __newindex = Own }))
-		end)
-
-		Stamping = Ok
-		if not Ok then
-			warn("[Citadelle] server time instant hit is not available:", Error)
-		end
 	end
 
 	do --@ always head
@@ -1364,12 +1035,6 @@ return function(self)
 			local Flag = Blocked[Action]
 			if Flag and States[Flag].Value and IsOwn(self) then
 				return
-			end
-
-			-- the consume animation's second argument is its speed, and the item is used up when the animation ends
-			if Action == "Play Consume Animation" and States["Misc/Actions/FastUse"].Value and IsOwn(self) then
-				local Name, Speed = ...
-				return RunAction(self, Action, Name, (Speed or 1) * States["Misc/Actions/FastUseSpeed"].Value)
 			end
 
 			if Action == "FireImpulse" then

@@ -9,7 +9,7 @@ local States = Base.Flags
 -- Movement and action limits of the character (Classes/Characters.lua). Nothing here replaces a function of the game
 -- with hookfunction: the game looks these up on the character, its signals, its springs and a library table each time
 -- it uses them, so a function placed there takes its place and removing it puts the game's back. The animation side
--- (stagger, fall stun, flinch, fast use) is in Hooks.luau, on the RunAction hook that no recoil already uses.
+-- (stagger, fall stun, flinch) is in Hooks.luau, on the RunAction hook that no recoil already uses.
 return function(self)
 	local function GetCharacter()
 		local Current = Game.Classes.Players.get()
@@ -86,7 +86,9 @@ return function(self)
 	local function StillAiming(Character)
 		local Item = Character.EquippedItem
 
-		local Airborne = Character.MoveState == "Falling" and States["Misc/Actions/JumpAim"].Value
+		-- Fly's Steady Shots holds you still to shoot, so aim stays on for it too
+		local Airborne = Character.MoveState == "Falling" and (States["Misc/Actions/JumpAim"].Value
+			or (States["Misc/Fly/Steady"].Value and Game.Flying and Game.Flying()))
 		local OffGround = (Character.MoveState == "Climbing" or Character.MoveState == "Sitting")
 			and States["Misc/Actions/LadderEquip"].Value
 
@@ -212,12 +214,6 @@ return function(self)
 					Goal = Speeds[State]
 				end
 
-				-- ladder mounts are timed with MoveSpeeds.Climbing, which Instant Climb raises: climbing itself keeps
-				-- the normal speed
-				if States["Misc/Actions/InstantClimb"].Value and (Character.Climbing or Character.Mounting or Character.Dismounting) then
-					Goal = 16
-				end
-
 				if States["Misc/Actions/AimSprint"].Value and Character.Zooming and SprintWanted
 					and Character.MoveVector.Magnitude > 0.01
 				then
@@ -325,24 +321,6 @@ return function(self)
 		end
 
 		return Sequence(Self, Root, Height, Config, Ledge, High, Length, ...)
-	end
-
-	--// instant climb
-	-- TryClimbing and the dismounts tween you on and off a ladder over distance / MoveSpeeds.Climbing seconds
-	local ClimbSpeed = nil
-
-	local function ApplyClimb()
-		local Speeds = Game.Configs.Character.MoveSpeeds
-
-		if States["Misc/Actions/InstantClimb"].Value then
-			if not ClimbSpeed then
-				ClimbSpeed = Speeds.Climbing
-				Speeds.Climbing = 400
-			end
-		elseif ClimbSpeed then
-			Speeds.Climbing = ClimbSpeed
-			ClimbSpeed = nil
-		end
 	end
 
 	--// no swim limits
@@ -536,7 +514,6 @@ return function(self)
 
 	local function Step()
 		local Character = GetCharacter()
-		ApplyClimb()
 		ApplySwim()
 
 		if not Character then
@@ -694,9 +671,6 @@ return function(self)
 		end
 		Unwrap()
 		Vaulting.GetVaultSequence = Sequence
-		if ClimbSpeed then
-			Game.Configs.Character.MoveSpeeds.Climbing = ClimbSpeed
-		end
 		Retag()
 		RestoreHandling()
 	end)

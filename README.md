@@ -39,7 +39,7 @@
 - Hitbox expander
 - No Recoil, No Spread, Instant Hit, Wallbang, Manipulation and All Fire Modes
 - Instant and auto reload, keep firing, auto fill magazines and grab ground ammo
-- Melee and shove aura, burst melee, long reach and grenade throw aim
+- Grenade throw aim
 - Bullet tracers, hit sounds, hit notifications and a shot log
 - Custom crosshair
 
@@ -55,18 +55,17 @@
 ### 🏃 Movement
 
 - Fly, Free Cam, Spider, Anti Aim, Fake Lag and Spin Bot
-- Sprint and aim options, Bunny Hop, instant vault and climb, equipping on ladders and in seats, shooting a carried gun without taking it out and fast use
+- Sprint and aim options, Bunny Hop, instant vault, equipping on ladders and in seats and shooting a carried gun without taking it out
 - Spectate, teleport to a player or vehicle, and respawn options
 
-### 🎒 Vehicles, zombies and looting
+### 🎒 Vehicles and looting
 
-- Vehicle fly, handling, aura and tire damage protection
-- Claim, freeze and orbit zombies, or send them to a player
-- Auto Loot, auto consume, instant interact and longer reach
+- Vehicle fly, handling and tire damage protection
+- Auto Loot, auto consume and instant interact
 
 ### 🛠️ Utility and menu
 
-- Anti AFK, join, staff, nearby player and low health alerts
+- Join, staff, nearby player and low health alerts
 - Auto Ping and a watermark
 - 21 themes and saved configs
 

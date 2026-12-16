@@ -1,8 +1,6 @@
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
-local Stats = game:GetService("Stats")
 local GuiService = game:GetService("GuiService")
-local VirtualUser = game:GetService("VirtualUser")
 local Base = require("@core/Base")
 local Tracker = require("@core/Tracker")
 local Game = require("@routes/AR2/Game")
@@ -125,18 +123,6 @@ return function(self)
 			end
 		end
 	end)
-
-	--// Anti AFK
-	-- The game has no idle kick of its own (nothing in the client watches for it), only Roblox's 20 minute one, which
-	-- fires Idled first. Any input from VirtualUser resets that timer.
-	Tracker.Connection(LocalPlayer.Idled:Connect(function()
-		if States["Misc/AntiAFK"].Value then
-			pcall(function()
-				VirtualUser:CaptureController()
-				VirtualUser:ClickButton2(Vector2.zero)
-			end)
-		end
-	end))
 
 	--// Join alerts
 	Tracker.Connection(Players.PlayerAdded:Connect(function(Player)
@@ -473,40 +459,4 @@ return function(self)
 		end
 	end)
 
-	--// Frame rate and ping
-	-- Shown in the menu's watermark, as its last segment.
-	local Frames, Elapsed = 0, 0
-
-	-- Roblox's own round trip to the server, in milliseconds
-	local DataPing = Stats.Network.ServerStatsItem:FindFirstChild("Data Ping")
-
-	Tracker.Connection(RunService.RenderStepped:Connect(function(Delta)
-		Frames += 1
-		Elapsed += Delta
-
-		-- counted over half a second so the number is readable
-		if Elapsed < 0.5 then
-			return
-		end
-
-		local FrameRate = math.round(Frames / Elapsed)
-		Frames, Elapsed = 0, 0
-
-		local Parts = {}
-		if States["Misc/FrameRate"].Value then
-			table.insert(Parts, `{FrameRate} fps`)
-		end
-		if States["Misc/Ping"].Value then
-			local Ok, Value = pcall(function()
-				return if DataPing then DataPing:GetValue() else LocalPlayer:GetNetworkPing() * 2000
-			end)
-			table.insert(Parts, `{if Ok then math.round(Value) else 0} ms`)
-		end
-
-		Base.Window:SetWatermarkStats(table.concat(Parts, "  |  "))
-	end))
-
-	Base.OnCleanup(function()
-		Base.Window:SetWatermarkStats("")
-	end)
 end

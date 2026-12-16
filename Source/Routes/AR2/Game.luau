@@ -26,12 +26,9 @@ for _, Bin in Bins do
 	Game[Bin] = NewBin(Bin)
 end
 
--- how fast your bullets leave a gun: the game's own speed, times the factor of the Bullet Velocity kind of instant hit
--- (Game.VelocityScale, Hooks.luau). Everything that works out where your shot goes uses this
+-- how fast your bullets leave a gun, as the game works it out. Everything that works out where your shot goes uses this
 function Game.MuzzleSpeed(Gun): number
-	local Scale = if Game.VelocityScale then Game.VelocityScale() else 1
-
-	return (Gun.FireConfig.MuzzleVelocity or 0) * Game.Configs.Globals.MuzzleVelocityMod * Scale
+	return (Gun.FireConfig.MuzzleVelocity or 0) * Game.Configs.Globals.MuzzleVelocityMod
 end
 
 Game.Checks = {

@@ -25,14 +25,6 @@ return function(self)
 			DependsOn = Instant,
 		})
 
-		local Long = Section:Toggle({
-			Name = "Long Interact",
-			Default = false,
-			Description = "Interact from further away. The server may still refuse a distance it does not allow.",
-			Flag = "Misc/Interact/Long",
-		})
-		Section:Slider({ Name = "Reach", Min = 10, Max = 40, Default = 20, Suffix = "st", Tooltip = "How far away you can interact.", Flag = "Misc/Interact/Reach", DependsOn = Long })
-
 		Section:Toggle({ Name = "Interact Through Walls", Default = false, Tooltip = "Prompts stay available behind walls.", Flag = "Misc/Interact/Walls" })
 		Section:Toggle({ Name = "No Inventory Blur", Default = false, Tooltip = "Keeps the world sharp behind the inventory.", Flag = "Misc/Interact/NoBlur" })
 	end

@@ -11,14 +11,10 @@ local States = Base.Flags
 local LocalPlayer = Players.LocalPlayer
 
 local Black = Color3.new(0, 0, 0)
-local White = Color3.new(1, 1, 1)
 local MaxPitch = math.rad(80) -- the game clamps its pitch to this
 local AimPriority = 9 -- the game's camera steps at render priority 10, the angles are changed just before it
 
 local Immediate = DrawingImmediate
-local Fonts = (Immediate and Immediate.Fonts) or Drawing.Fonts or {}
-local TextFont = Fonts.Plex or Fonts.UI or 2
-local TextSize = 14
 local PaintLayer = 3
 
 -- the body parts each "Hit Part" option of the Players tab aims at, the same as Game.GetTarget
@@ -453,9 +449,8 @@ return function(self)
 
 		local Highlight = States["Combat/Aim/Highlight"]
 		local Prediction = States["Combat/Aim/PredictionPoint"]
-		local Info = States["Combat/Info/Enabled"].Value
 
-		if not Highlight.Value and not Prediction.Value and not Info then
+		if not Highlight.Value and not Prediction.Value then
 			return
 		end
 
@@ -490,18 +485,6 @@ return function(self)
 			end
 		end
 
-		if Info then
-			local Player = Players:GetPlayerFromCharacter(Target)
-			local Below = View.ViewportSize / 2 + Vector2.new(0, 40)
-
-			Push("OutlinedText", Below, TextFont, TextSize, White, 1, Black, 1, if Player then Player.Name else Target.Name, true)
-
-			local Mine = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-			if States["Combat/Info/Distance"].Value and Mine then
-				local Text = string.format("%d studs", math.round((Part.Position - Mine.Position).Magnitude))
-				Push("OutlinedText", Below + Vector2.new(0, TextSize + 2), TextFont, TextSize, White, 1, Black, 1, Text, true)
-			end
-		end
 	end)
 
 	Base.OnCleanup(function()
