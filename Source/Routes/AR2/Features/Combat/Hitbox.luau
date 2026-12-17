@@ -1,4 +1,5 @@
 local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
 local Base = require("@core/Base")
 local Tracker = require("@core/Tracker")
 local Game = require("@routes/AR2/Game")
@@ -337,6 +338,34 @@ return function(self)
 			Add(Model)
 		end
 	end
+
+	-- The box is drawn around a head Multiplier studs wide, so with the camera inside it (someone walking into you, spectating
+	-- them, the free camera) the whole screen is filled with its color and the world turns one bright color. It is hidden for as
+	-- long as the camera is within it, every frame right before drawing (the box is made again with its color by the update).
+	Tracker.Connection(RunService.RenderStepped:Connect(function()
+		local Camera = workspace.CurrentCamera
+		if not Camera then
+			return
+		end
+
+		local Position = Camera.CFrame.Position
+		local Alpha = States["Combat/Hitbox/Enabled"].Color.Alpha
+
+		for _, Record in Expanded do
+			local Box = Record.Visual
+
+			if Box and Box.Parent then
+				local Local = Box.CFrame:PointToObjectSpace(Position)
+				local Half = Box.Size / 2 + Vector3.new(2, 2, 2)
+				local Inside = math.abs(Local.X) <= Half.X and math.abs(Local.Y) <= Half.Y and math.abs(Local.Z) <= Half.Z
+				local Wanted = if Inside then 1 else Alpha
+
+				if Box.Transparency ~= Wanted then
+					Box.Transparency = Wanted
+				end
+			end
+		end
+	end))
 
 	Tracker.NewThread(function()
 		Watch(workspace:WaitForChild("Characters"), "Player")

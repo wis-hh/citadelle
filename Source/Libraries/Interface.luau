@@ -7887,6 +7887,7 @@ end
 -- (picture, name, the line under it and a tag) if anyone, and rows of label and value. It is up while it has something
 -- to say, or while the menu is open so it can be dragged into place, and its place is kept like the window's.
 --   card:Set({ UserId =, Name =, Sub =, Tag =, TagColor =, Rows = { { Label, Value, Color? } } })   card:Set(nil)
+-- A row with no value is a heading.
 -- options: Title, Icon, Width = 232, Rows = 8 (most shown), LabelWidth = 72, ValueWidth (values right aligned in that
 --          width and the labels take the rest), Empty, Shown(), Top (share of the screen height it starts at, on the right)
 function Window:Card(options)
@@ -7969,9 +7970,11 @@ function Window:Card(options)
 				local entry = listed[index]
 				row.Frame.Visible = entry ~= nil
 				if entry then
+					-- room above a heading that follows other rows
+					if entry[2] == nil and index > 1 then y += 7 end
 					row.Frame.Position = Offset(0, y)
 					setText(row.Label, entry[1])
-					setText(row.Value, entry[2])
+					setText(row.Value, entry[2] or "")
 					y += rowH
 				end
 			end
@@ -7986,6 +7989,8 @@ function Window:Card(options)
 			if entry then
 				local color = entry[3] or Current.Text
 				if row.Value.TextColor3 ~= color then row.Value.TextColor3 = color end
+				local title = if entry[2] == nil then Current.Accent elseif valueW then Current.Text else Current.InactiveText
+				if row.Label.TextColor3 ~= title then row.Label.TextColor3 = title end
 			end
 		end
 		local color = data and data.TagColor or Current.Accent

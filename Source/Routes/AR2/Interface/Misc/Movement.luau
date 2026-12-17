@@ -48,7 +48,7 @@ return function(self)
 	do
 		local Section = Tab:Section({ Name = "Fly", Icon = "globe", Side = 2, Description = "Move where you look. Jump goes up, Left Ctrl goes down, Shift is faster." })
 
-		local Fly = Section:Toggle({ Name = "Fly", Default = false, KeybindName = "Fly", Description = "Turning it off in the air sets you down slowly. The server may move you back, or count the fall.", Warning = true, Flag = "Misc/Fly/Enabled" })
+		local Fly = Section:Toggle({ Name = "Fly", Default = false, KeybindName = "Fly", Description = "Do not take off from the ground too high or too fast: the server puts you back from the air and the fall kills you. Stay low for a few seconds after takeoff, and once you have been in the air a little while you can fly anywhere. Turning it off in the air sets you down slowly.", Warning = true, Flag = "Misc/Fly/Enabled" })
 		Section:Slider({ Name = "Speed", Min = 10, Max = 2000, Default = 16, Suffix = " st/s", Flag = "Misc/Fly/Speed", DependsOn = Fly })
 		Section:Slider({ Name = "Shift Multiplier", Min = 1.5, Max = 6, Default = 3, Decimals = 1, Suffix = "x", Flag = "Misc/Fly/Boost", DependsOn = Fly })
 		Section:Slider({ Name = "Max Height", Min = 5, Max = 10000, Default = 40, Suffix = " st", Tooltip = "Studs above the ground below you.", Flag = "Misc/Fly/Height", DependsOn = Fly })
@@ -104,6 +104,21 @@ return function(self)
 
 		Section:Segmented({ Name = "View", Options = { "Third Person", "First Person" }, Default = "Third Person", Tooltip = "Watch from behind them or through their eyes.", Flag = "Misc/Spectate/View" })
 		Section:Slider({ Name = "Distance", Min = 4, Max = 40, Default = 12, Suffix = "st", Tooltip = "How far behind them the camera sits.", Flag = "Misc/Spectate/Distance", DependsOn = "Misc/Spectate/View", DependsValue = "Third Person" })
+
+		Section:Toggle({ Name = "Info Panel", Default = true, Description = "Everything the server sends about them, on screen while you watch. Their inventory is not asked for.", Flag = "Misc/Spectate/Info" })
+
+		Base.SpectateCard = Base.Window:Card({
+			Title = "Spectating",
+			Icon = "user",
+			Width = 260,
+			Rows = 48,
+			LabelWidth = 104,
+			Top = 0.08,
+			Empty = "Not spectating anyone",
+			Shown = function()
+				return Base.Flags["Misc/Spectate/Info"].Value == true
+			end,
+		})
 
 		-- the list's own buttons only work with someone selected, this one always does
 		Section:Button({

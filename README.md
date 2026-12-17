@@ -57,7 +57,7 @@
 
 - Fly, Free Cam, Spider, Anti Aim, Fake Lag and Spin Bot
 - Sprint and aim options, Bunny Hop, instant vault, equipping on ladders and in seats and shooting a carried gun without taking it out
-- Spectate, teleport to a player or vehicle, and respawn options
+- Spectate with a panel of what the server sends about the player, teleport to a player or vehicle, and respawn options
 
 ### 🎒 Vehicles and looting
 

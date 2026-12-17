@@ -63,6 +63,10 @@ return function(self)
 
 			local Results = table.pack(Teleport(Origin, ...))
 
+			if Game.FlyResync then
+				Game.FlyResync()
+			end
+
 			if Armed then
 				Settled = os.clock() + SettleTime
 			end
@@ -124,6 +128,11 @@ return function(self)
 
 		Moving = false
 
+		-- fly carries on from where the game put you
+		if Game.FlyResync then
+			Game.FlyResync()
+		end
+
 		if not Ok then
 			warn("[Citadelle] teleport:", Error)
 		end
@@ -135,15 +144,24 @@ return function(self)
 	-- fly test, moving the root part was refused both falling and ragdolled, at 24 and up and for a jump of 100 studs.
 	-- What it did accept was hovering while it was told you had vaulted, so that is said over and over (SayVaulted).
 	-- A rubberband never slows you or lowers you.
+	-- Taking off from the ground too high or too fast gets you put back from the air by the server, and that fall kills (it
+	-- cost 9 health from about 60 st up, 50 from about 70 and a life from 400). Once you have been in the air for a little
+	-- while the server has accepted where you are and there is no such limit. This is only said in the menu: nothing here
+	-- holds you back (a version that climbed in steps and one that capped the height were both tried and taken out).
 	local LandSpeed = 24 -- how fast you are set down when fly is turned off in the air
 	local StandHeight = 3.2 -- the root's height above the floor when standing
 
 	local Flying, Landing = false, false
+	-- Where fly has taken you. The server puts the root part back when it refuses a move, and fly used to carry on from
+	-- there, which showed as a jump back. Now every step starts from this point instead, and the root part is put on it
+	-- again before the camera and the character are drawn, so a correction is never seen. The server still has you where
+	-- it put you: what it sees (shots, who can hit you) is its own idea of your position, not this one.
+	local Virtual, VirtualRoot = nil, nil
 	local Killing = false -- a force kill is running (below): it needs the fall, so fly stands aside
 	local Sprinting = false
 
 	-- studs from the ground under your root part and the point there, huge and nil when there is none
-	local function Below(Character)
+	local function Below(Character, From)
 		local Params = RaycastParams.new()
 		Params.FilterType = Enum.RaycastFilterType.Exclude
 		Params.FilterDescendantsInstances = {
@@ -154,7 +172,7 @@ return function(self)
 		}
 		Params.RespectCanCollide = true
 
-		local Position = Character.RootPart.Position
+		local Position = From or Character.RootPart.Position
 		local Hit = workspace:Raycast(Position, Vector3.new(0, -1000, 0), Params)
 
 		if not Hit then
@@ -252,18 +270,48 @@ return function(self)
 	local VaultEvery = 0.8
 	local VaultedAt = 0
 
+	local function SendVault(Character, Start, HighGrab)
+		local Ok, Problem = pcall(function()
+			local Packet = { Start = Start, HighGrab = HighGrab }
+			Game.Libraries.Network:Send("Character Vault", Game.Libraries.Packets:Encode("Vault", Packet, Character.PacketKey))
+		end)
+		if not Ok then
+			warn("[Citadelle] fly:", Problem)
+		end
+	end
+
 	local function SayVaulted(Character)
 		if os.clock() - VaultedAt < VaultEvery then
 			return
 		end
 		VaultedAt = os.clock()
 
-		local Ok, Problem = pcall(function()
-			local Packet = { Start = Character.RootPart.CFrame, HighGrab = 0 }
-			Game.Libraries.Network:Send("Character Vault", Game.Libraries.Packets:Encode("Vault", Packet, Character.PacketKey))
-		end)
-		if not Ok then
-			warn("[Citadelle] fly:", Problem)
+		SendVault(Character, Character.RootPart.CFrame, 0)
+	end
+
+	-- The humanoid is held falling, but the game works its own move state out from a ray to the ground: close to a floor
+	-- it still calls you walking or running. While flying it is told there is no ground, so it says falling at any height.
+	-- The speed that goes with the state (the second value it returns) is left as the game has it.
+	local Config = Game.Configs.Character
+	local Solve = Config and Config.moveStateSolve
+
+	if Solve then
+		local function Solved(Running, Crouching, Climbing, Sitting, Vaulting, Ground)
+			if Flying or Landing then
+				Ground = nil
+			end
+
+			return Solve(Running, Crouching, Climbing, Sitting, Vaulting, Ground)
+		end
+
+		if pcall(function() Config.moveStateSolve = Solved end) then
+			Base.OnCleanup(function()
+				if Config.moveStateSolve == Solved then
+					Config.moveStateSolve = Solve
+				end
+			end)
+		else
+			warn("[Citadelle] fly: the move state rule could not be replaced")
 		end
 	end
 
@@ -277,6 +325,7 @@ return function(self)
 			or Character.Sitting or Character.Vehicle or Character.Climbing
 		then
 			Flying, Landing = false, false
+			Virtual = nil
 			Unlock()
 			return
 		end
@@ -288,18 +337,26 @@ return function(self)
 		end
 
 		if not Flying and not Landing then
+			Virtual = nil
 			Unlock()
 			return
 		end
 
-		local Height = Below(Character)
+		-- from where you are when fly starts, and again after a teleport the game made (Game.FlyResync) or a new character
+		if not Virtual or VirtualRoot ~= Root then
+			Virtual, VirtualRoot = Root.Position, Root
+		end
+
+		local Height = Below(Character, Virtual)
 
 		if Landing and Height <= StandHeight + 1 then
 			Landing = false
 			if Sprinting then
 				Sprinting, Character.RunningInput = false, false
 			end
+			Root.CFrame = CFrame.new(Virtual) * Root.CFrame.Rotation
 			Root.AssemblyLinearVelocity = Vector3.zero
+			Virtual = nil
 			Unlock()
 			Character.Humanoid:ChangeState(Enum.HumanoidStateType.Running)
 			return
@@ -349,13 +406,36 @@ return function(self)
 		end
 		Sprinting = Fast
 
-		local Position = Root.Position + Move * Delta
+		local Position = Virtual + Move * Delta
 		if Move.X ~= 0 or Move.Z ~= 0 then
 			Position = OverTerrain(Position)
 		end
 
+		Virtual = Position
 		SayVaulted(Character)
 		Place(Character, Position, Enum.HumanoidStateType.Freefall, Delta)
+	end
+
+	-- before the camera and the game's character step read the root part (they are at 10 and 20): if the server moved it
+	-- since fly last did, it is put back on the fly position
+	RunService:BindToRenderStep("Citadelle Fly Pin", 1, function()
+		if not Virtual or not (Flying or Landing) then
+			return
+		end
+
+		local Current = Game.Classes.Players.get()
+		local Character = Current and Current.Character
+		local Root = Character and Character.RootPart
+
+		if Root and Root == VirtualRoot and Root.Parent then
+			local Frame = CFrame.new(Virtual) * Root.CFrame.Rotation
+			Root.CFrame = Frame
+			Character.RenderCFrame = Frame
+		end
+	end)
+
+	Game.FlyResync = function()
+		Virtual = nil
 	end
 
 	Tracker.Connection(RunService.Stepped:Connect(function(_, Delta)
@@ -379,7 +459,8 @@ return function(self)
 	Base.OnCleanup(function()
 		Flying, Landing = false, false
 		Unlock()
-		Game.FlyRubberbanded, Game.Flying = nil, nil
+		pcall(RunService.UnbindFromRenderStep, RunService, "Citadelle Fly Pin")
+		Game.FlyRubberbanded, Game.Flying, Game.FlyResync = nil, nil, nil
 		end)
 
 	--// Force kill
