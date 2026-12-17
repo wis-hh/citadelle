@@ -1118,6 +1118,11 @@ return function(self)
 					Arguments.LookDirection = Game.AntiAim(Arguments.LookDirection)
 				end
 
+				-- the velocity and stance anti aim tells (Features/Misc/Actions.luau)
+				if Game.DesyncReport then
+					pcall(Game.DesyncReport, Arguments)
+				end
+
 				-- Aim While Sprinting keeps RunningInput off so the zoom stays, the speed is still a sprint's
 				if Game.SprintReport and Game.SprintReport() then
 					Arguments.RunningInput = true

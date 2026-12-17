@@ -20,6 +20,7 @@ local Serde = require("@lune/serde")
 local Net = require("@lune/net")
 local DateTime = require("@lune/datetime")
 local Task = require("@lune/task")
+local Luau = require("@lune/luau")
 
 --// Variables
 local Config = Serde.decode("json", Fs.readFile(Process.args[1]))
@@ -186,6 +187,15 @@ local function Build(Options, Version)
 	Frame = Frame:gsub("__ICONS__", function()
 		return Icons
 	end)
+
+	-- a script can bundle fine and still not load: a function holds at most 200 registers, which a darklua rule can push
+	-- past. Nothing that does not compile is written, copied or deployed
+	local Compiles, Problem = pcall(Luau.compile, Frame, { optimizationLevel = 1 })
+	if not Compiles then
+		print(`[{Options.name}] the built script does not compile:`)
+		print(Problem)
+		return false
+	end
 
 	Fs.writeFile(Options.output, Frame)
 

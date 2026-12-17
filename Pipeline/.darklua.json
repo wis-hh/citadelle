@@ -12,7 +12,6 @@
 		"convert_index_to_field",
 		"compute_expression",
 		"filter_after_early_return",
-		"group_local_assignment",
 		"remove_comments",
 		"remove_empty_do",
 		"remove_debug_profiling",

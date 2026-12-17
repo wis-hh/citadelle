@@ -62,9 +62,14 @@ return function(self)
 		local Spider = Section:Toggle({ Name = "Spider", Default = false, KeybindName = "Spider", Description = "Hold forwards against a wall to climb it.", Warning = true, Flag = "Misc/Spider/Enabled" })
 		Section:Slider({ Name = "Climb Speed", Min = 6, Max = 30, Default = 14, Suffix = "st/s", Flag = "Misc/Spider/Speed", DependsOn = Spider })
 
-		local AntiAim = Section:Toggle({ Name = "Anti Aim", Default = false, KeybindName = "Anti Aim", Description = "Others see you facing another way than you look. Only what your client reports changes.", Warning = true, Flag = "Misc/AntiAim/Enabled" })
-		Section:Dropdown({ Name = "Yaw", Options = { "Off", "Backwards", "Left", "Right", "Jitter" }, Default = "Backwards", Flag = "Misc/AntiAim/Yaw", DependsOn = AntiAim })
-		Section:Dropdown({ Name = "Pitch", Options = { "Off", "Up", "Down" }, Default = "Off", Flag = "Misc/AntiAim/Pitch", DependsOn = AntiAim })
+		local AntiAim = Section:Toggle({ Name = "Anti Aim", Default = false, KeybindName = "Anti Aim", Description = "Against other cheaters: others see you facing, moving and standing differently than you do. Only what your client reports changes.", Warning = true, Flag = "Misc/AntiAim/Enabled" })
+		Section:Dropdown({ Name = "Yaw", Options = { "Off", "Backwards", "Left", "Right", "Jitter", "Random", "Away From Enemy", "Sideways To Enemy" }, Default = "Backwards", Flag = "Misc/AntiAim/Yaw", DependsOn = AntiAim })
+		Section:Dropdown({ Name = "Pitch", Options = { "Off", "Up", "Down", "Jitter" }, Default = "Off", Flag = "Misc/AntiAim/Pitch", DependsOn = AntiAim })
+
+		local Desync = Section:Toggle({ Name = "Velocity Desync", Default = false, Description = "Tells a false velocity, so others draw you, and their aimbots aim, beside where you really are. You move as normal. Off while flying or in a vehicle.", Warning = true, Flag = "Misc/AntiAim/Desync", DependsOn = AntiAim })
+		Section:Dropdown({ Name = "Desync Mode", Options = { "Side To Side", "Circle", "Random" }, Default = "Side To Side", Tooltip = "Which way they are led off. Side To Side and Circle go by the nearest enemy.", Flag = "Misc/AntiAim/Desync/Mode", DependsOn = Desync })
+		Section:Slider({ Name = "Desync Strength", Min = 10, Max = 100, Default = 40, Suffix = " st/s", Tooltip = "Higher leads them further off. The server may dislike high values.", Flag = "Misc/AntiAim/Desync/Speed", DependsOn = Desync })
+		Section:Toggle({ Name = "Fake Duck", Default = false, Description = "While you stand still, others see you crouching and standing at random.", Flag = "Misc/AntiAim/Duck", DependsOn = AntiAim })
 
 		local Lag = Section:Toggle({ Name = "Fake Lag", Default = false, KeybindName = "Fake Lag", Description = "Your position is held back and sent in jumps. Needs an executor with sethiddenproperty.", Warning = true, Flag = "Misc/FakeLag/Enabled" })
 		Section:Slider({ Name = "Hold Time", Min = 50, Max = 1000, Default = 300, Suffix = "ms", Flag = "Misc/FakeLag/Time", DependsOn = Lag })
