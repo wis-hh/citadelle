@@ -42,6 +42,7 @@
 - Grenade throw aim
 - Bullet tracers, hit sounds, hit notifications and a shot log
 - Custom crosshair
+- Kill feed preview, on your screen only
 
 ### 👁️ Visuals
 

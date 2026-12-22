@@ -98,6 +98,41 @@ return function(self)
 		Section:Slider({ Name = "Marker Size", Min = 2, Max = 20, Default = 6, Suffix = "px", Tooltip = "Size of the impact mark.", Flag = "Combat/Tracers/ImpactSize" })
 	end
 
+	--@ kill feed preview
+	do
+		local Section = Tab:Section({ Name = "Kill Feed Preview", Icon = "target", Side = 1 })
+
+		local Name
+
+		-- picking someone fills the name in
+		Section:PlayerList({
+			Name = "Players",
+			Actions = {},
+			Height = 4 * 30 + 4,
+			Empty = "No one else is here",
+			NoSave = true,
+			OnSelect = function(Player)
+				if Player then
+					Name:Set(Game.ShownName(Player))
+				end
+			end,
+		})
+
+		Name = Section:Textbox({ Name = "Name", Placeholder = "Player", Tooltip = "The other player in the line.", Flag = "Visuals/KillFeed/Name" })
+		local Distance = Section:Textbox({ Name = "Distance", Placeholder = "100", Tooltip = "In studs. Left blank or not a number, it is 100.", Flag = "Visuals/KillFeed/Distance" })
+		Section:Segmented({ Name = "Line", Options = { "You Killed", "Killed You" }, Default = "You Killed", Tooltip = "Whether you got them or they got you.", Flag = "Visuals/KillFeed/Line" })
+
+		-- Features/Visuals/KillFeed.luau writes the line. The boxes are read as they are, typed in or not yet confirmed.
+		Section:Button({
+			Name = "Show Kill",
+			Callback = function()
+				if Game.ShowFakeKill then
+					Game.ShowFakeKill(Name.Instance.Text, Distance.Instance.Text)
+				end
+			end,
+		})
+	end
+
 	--@ hit notifications
 	do
 		local Section = Tab:Section({ Name = "Hits", Icon = "check", Side = 2 })
