@@ -575,7 +575,7 @@ return function(self)
 	end
 
 	-- puts a mark's name in the list near it, or starts one
-	local function AddToList(Point, Text, Color, Opacity, Height)
+	local function AddToList(Point, Mark, Distance, Color, Opacity, Height)
 		local List
 
 		for Index = 1, ListCount do
@@ -598,7 +598,7 @@ return function(self)
 		end
 
 		if List.Used < ListLines then
-			AddLine(List, Text, Color)
+			AddLine(List, `{Mark.Label} [{math.floor(Distance)}]`, Color)
 		else
 			List.Extra += 1
 		end
@@ -628,7 +628,11 @@ return function(self)
 
 		local Total = 0
 
-		for Index = 1, math.min(MarkCount, MaxDraw) do
+		for Index = 1, MarkCount do
+			if Total >= MaxDraw then
+				break
+			end
+
 			local Mark = Marks[Index]
 			local Part = Mark.Part
 			-- an item being picked up has its model unparented, the part keeps its parent
@@ -675,7 +679,7 @@ return function(self)
 
 			-- Show Names only covers loot, deployables and bodies always carry their name
 			if LootNames or not Mark.Loot then
-				AddToList(Entry.Point, `{Mark.Label} [{math.floor(Entry.Distance)}]`, Mark.Color, Entry.Opacity, Kit.TextSize * 2.5)
+				AddToList(Entry.Point, Mark, Entry.Distance, Mark.Color, Entry.Opacity, Kit.TextSize * 2.5)
 			end
 		end
 

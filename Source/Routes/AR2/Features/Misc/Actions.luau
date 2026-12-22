@@ -177,6 +177,7 @@ return function(self)
 		rawset(Old.Falling, "Fire", nil)
 		rawset(Old.Character, "Equip", nil)
 		rawset(Old.Character, "TryClimbing", nil)
+		rawset(Old.Character, "TryVaulting", nil)
 		rawset(Old.Character, "SetSitting", nil)
 		Old.Actions.Reload = Old.Reload
 		pcall(function()
@@ -258,6 +259,12 @@ return function(self)
 		local TryClimbing = Character.TryClimbing
 
 		rawset(Character, "TryClimbing", function(Self, ...)
+			-- flying: grabbing a ladder or vaulting halfway through a move puts your gun away, and fly cutting it short
+			-- leaves the gun not working
+			if Game.Flying and Game.Flying() then
+				return false
+			end
+
 			if not States["Misc/Actions/LadderEquip"].Value then
 				return TryClimbing(Self, ...)
 			end
@@ -270,6 +277,16 @@ return function(self)
 			end
 
 			return Climbed
+		end)
+
+		local TryVaulting = Character.TryVaulting
+
+		rawset(Character, "TryVaulting", function(Self, ...)
+			if Game.Flying and Game.Flying() then
+				return false
+			end
+
+			return TryVaulting(Self, ...)
 		end)
 
 		-- the server calls this to seat you and to let you out, and both put your item away
@@ -341,8 +358,19 @@ return function(self)
 		table.clear(Untagged)
 	end
 
+	local function DrivingBoat()
+		local Character = GetCharacter()
+		if not Character or not Character.IsVehicleDriver or not Character.Vehicle then
+			return false
+		end
+
+		local Controller = Game.Classes.VehicleControler.get(Character.Vehicle)
+		return Controller ~= nil and Controller.Config ~= nil and Controller.Config.Physics ~= nil
+			and Controller.Config.Physics.BoatMode == true
+	end
+
 	local function ApplySwim()
-		if States["Misc/Actions/NoSwim"].Value then
+		if States["Misc/Actions/NoSwim"].Value and not DrivingBoat() then
 			for _, Part in CollectionService:GetTagged("Swim Surface") do
 				Untag(Part)
 			end
@@ -380,6 +408,8 @@ return function(self)
 		if not States["Misc/Actions/InstantAim"].Value then
 			if next(Stiffened) then
 				RestoreHandling()
+				-- the gun in your hands was tuned stiff: tune it again from the values put back
+				pcall(Character.Animator.RunAction, Character.Animator, "Refresh Tool Data")
 			end
 			return
 		end
@@ -401,188 +431,6 @@ return function(self)
 		local Camera = Game.Libraries.Cameras:GetCamera("Character")
 		if Camera and Camera.FovSpring then
 			Camera.FovSpring:Retune(60, 1)
-		end
-	end
-
-	--// anti aim
-	-- Against other cheaters. Everything here changes only what your client tells the server: your own view, shots and
-	-- movement are as they were. The facing is the look direction in the state report (see Spin Bot in Movement.luau).
-	local ThreatRoot, ThreatAt = nil, 0
-
-	-- the nearest player who is not in your squad, looked up twice a second
-	local function Threat(Root)
-		if os.clock() - ThreatAt < 0.5 and (not ThreatRoot or ThreatRoot.Parent) then
-			return ThreatRoot
-		end
-		ThreatAt = os.clock()
-
-		local Best, Nearest = nil, 1500
-		for _, Player in Players:GetPlayers() do
-			local Model = Player ~= Players.LocalPlayer and Player.Character
-			local Other = Model and Model:FindFirstChild("HumanoidRootPart")
-
-			if Other and (Other.Position - Root.Position).Magnitude < Nearest then
-				local Ok, Squad = pcall(Game.Interface.PlayerList.IsSquadCharacter, Game.Interface.PlayerList, Model)
-				if not (Ok and Squad) then
-					Best, Nearest = Other, (Other.Position - Root.Position).Magnitude
-				end
-			end
-		end
-
-		ThreatRoot = Best
-		return Best
-	end
-
-	-- the flat direction from you to that player, nil when there is none
-	local function ThreatWay()
-		local Character = GetCharacter()
-		local Root = Character and Character.RootPart
-		local Other = Root and Threat(Root)
-		if not Other then
-			return nil
-		end
-
-		local Way = Vector3.new(Other.Position.X - Root.Position.X, 0, Other.Position.Z - Root.Position.Z)
-		return if Way.Magnitude > 1e-3 then Way.Unit else nil
-	end
-
-	Game.AntiAim = function(Look)
-		if not States["Misc/AntiAim/Enabled"].Value then
-			return Look
-		end
-
-		local Mode = States["Misc/AntiAim/Yaw"].Value
-		local Turn = if Mode == "Backwards" then 180
-			elseif Mode == "Left" then 90
-			elseif Mode == "Right" then -90
-			elseif Mode == "Jitter" then math.random(90, 270)
-			elseif Mode == "Random" then math.random(0, 359)
-			else 0
-
-		local Turned = CFrame.Angles(0, math.rad(Turn), 0) * Look
-
-		-- facing by where the nearest player is, not by where you look
-		if Mode == "Away From Enemy" or Mode == "Sideways To Enemy" then
-			local Way = ThreatWay()
-			if Way then
-				local Facing = -Way
-				if Mode == "Sideways To Enemy" then
-					Facing = Way:Cross(Vector3.yAxis) * (if math.random() < 0.5 then 1 else -1)
-				end
-				local Flat = math.sqrt(math.max(1 - Look.Y * Look.Y, 0))
-				Turned = Vector3.new(Facing.X * Flat, Look.Y, Facing.Z * Flat)
-			end
-		end
-
-		local Pitch = States["Misc/AntiAim/Pitch"].Value
-		if Pitch == "Jitter" then
-			Pitch = if math.random() < 0.5 then "Up" else "Down"
-		end
-		if Pitch == "Off" then
-			return Turned
-		end
-
-		local Flat = Vector3.new(Turned.X, 0, Turned.Z)
-		if Flat.Magnitude < 1e-3 then
-			return Turned
-		end
-
-		return (Flat.Unit * 0.34 + Vector3.new(0, if Pitch == "Up" then 0.94 else -0.94, 0)).Unit
-	end
-
-	-- Velocity desync. Other clients put your character where the server last had you, then move it on along your velocity
-	-- until the next update (Libraries/Replicator.lua), so a false velocity has them draw you, and aim, beside where you are.
-	-- It is put on the root part after the physics step (deferred, so the game has read the real one by then) and taken off
-	-- before anything moves, and it is what the state report says. Sideways only: a false fall could be taken for one.
-	local Fake = nil -- the velocity being told, nil when off
-	local Held = nil -- { Root, Velocity } while the false one is on the root part
-	local Sign, FlipAt, Aimless = 1, 0, Vector3.xAxis
-
-	local function Desyncing(Character)
-		return States["Misc/AntiAim/Enabled"].Value and States["Misc/AntiAim/Desync"].Value
-			and Character ~= nil and Character.RootPart ~= nil
-			and not (Character.Sitting or Character.Vehicle or Character.Climbing)
-			and not (Game.Flying and Game.Flying())
-	end
-
-	local function FakeVelocity()
-		local Now = os.clock()
-		if Now >= FlipAt then
-			FlipAt = Now + 0.1 + math.random() * 0.15
-			Sign = -Sign
-			local Angle = math.random() * math.pi * 2
-			Aimless = Vector3.new(math.cos(Angle), 0, math.sin(Angle))
-		end
-
-		-- across the line to the nearest player, or across your own view when nobody is near
-		local Way = ThreatWay()
-		if not Way then
-			local Look = workspace.CurrentCamera.CFrame.LookVector
-			Way = Vector3.new(Look.X, 0, Look.Z)
-			Way = if Way.Magnitude > 1e-3 then Way.Unit else Vector3.zAxis
-		end
-		local Side = Way:Cross(Vector3.yAxis)
-
-		local Mode = States["Misc/AntiAim/Desync/Mode"].Value
-		local Direction = Side * Sign
-		if Mode == "Circle" then
-			Direction = Side * math.cos(Now * 12) + Way * math.sin(Now * 12)
-		elseif Mode == "Random" then
-			Direction = Aimless
-		end
-
-		return Direction * States["Misc/AntiAim/Desync/Speed"].Value
-	end
-
-	local function GiveBack()
-		if Held then
-			if Held.Root.Parent then
-				Held.Root.AssemblyLinearVelocity = Held.Velocity
-			end
-			Held = nil
-		end
-	end
-
-	Tracker.Connection(RunService.Heartbeat:Connect(function()
-		task.defer(function()
-			local Character = GetCharacter()
-			if not Desyncing(Character) then
-				Fake = nil
-				return
-			end
-
-			GiveBack()
-
-			local Root = Character.RootPart
-			Fake = FakeVelocity()
-			Held = { Root = Root, Velocity = Root.AssemblyLinearVelocity }
-			Root.AssemblyLinearVelocity = Fake
-		end)
-	end))
-
-	RunService:BindToRenderStep("Citadelle Desync Restore", Enum.RenderPriority.First.Value, GiveBack)
-
-	Base.OnCleanup(function()
-		Fake = nil
-		pcall(RunService.UnbindFromRenderStep, RunService, "Citadelle Desync Restore")
-		GiveBack()
-		Game.DesyncReport = nil
-	end)
-
-	-- what else the state report says for anti aim (called from Hooks.luau)
-	Game.DesyncReport = function(Arguments)
-		local Character = GetCharacter()
-
-		if Fake and Desyncing(Character) then
-			Arguments.RootVelocity = Fake
-		end
-
-		-- Fake Duck: others see you crouch and stand at random, your head moving with it. Only while you stand still: the
-		-- server slows someone it takes for crouching, and moving faster than that would get you put back
-		if States["Misc/AntiAim/Enabled"].Value and States["Misc/AntiAim/Duck"].Value and Character
-			and Character.MoveVector.Magnitude < 0.1 and not (Game.Flying and Game.Flying())
-		then
-			Arguments.CrouchingInput = math.random() < 0.5
 		end
 	end
 
@@ -629,31 +477,6 @@ return function(self)
 
 		if Character and Character.RootPart and States["Misc/Spider/Enabled"].Value then
 			Climb(Character)
-		end
-	end))
-
-	--// fake lag
-	-- Roblox sends your character's position from physics. A part marked asleep for the network is not sent, so others
-	-- see you stand, then jump ahead. Needs sethiddenproperty.
-	local Sleeping = nil
-
-	local function Sleep(Root, Value)
-		if sethiddenproperty then
-			pcall(sethiddenproperty, Root, "NetworkIsSleeping", Value)
-		end
-	end
-
-	Tracker.Connection(RunService.Heartbeat:Connect(function()
-		local Character = GetCharacter()
-		local Root = Character and Character.RootPart
-
-		if Root and States["Misc/FakeLag/Enabled"].Value then
-			local Held = States["Misc/FakeLag/Time"].Value / 1000
-			Sleep(Root, os.clock() % (Held + 0.05) < Held)
-			Sleeping = Root
-		elseif Sleeping then
-			Sleep(Sleeping, false)
-			Sleeping = nil
 		end
 	end))
 
@@ -817,10 +640,6 @@ return function(self)
 
 	Base.OnCleanup(function()
 		Game.SprintReport = nil
-		Game.AntiAim = nil
-		if Sleeping then
-			Sleep(Sleeping, false)
-		end
 		Unwrap()
 		Vaulting.GetVaultSequence = Sequence
 		Retag()

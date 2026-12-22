@@ -17,19 +17,6 @@ local AimPriority = 9 -- the game's camera steps at render priority 10, the angl
 local Immediate = DrawingImmediate
 local PaintLayer = 3
 
--- the body parts each "Hit Part" option of the Players tab aims at, the same as Game.GetTarget
-local Body = {
-	"Head", "UpperTorso", "LowerTorso",
-	"LeftUpperArm", "LeftLowerArm", "LeftHand", "RightUpperArm", "RightLowerArm", "RightHand",
-	"LeftUpperLeg", "LeftLowerLeg", "LeftFoot", "RightUpperLeg", "RightLowerLeg", "RightFoot",
-}
-
-local HitParts = {
-	Head = { Parts = { "Head", "HumanoidRootPart" } },
-	Torso = { Parts = { "UpperTorso", "HumanoidRootPart" } },
-	Closest = { Parts = Body, ClosestPart = true },
-}
-
 -- The game's character camera is a module that writes Camera.CFrame itself every frame, from a table { Pitch, Yaw }
 -- (an upvalue of its step function) that mouse, gamepad and its own aim assist all add to. It also watches the CFrame:
 -- if anything else turns it between two of its steps, the camera is shut down. So the camera is never touched here,
@@ -108,7 +95,8 @@ return function(self)
 	function Search(FOV)
 		local Enabled = States["Combat/Selection/Checks"].Value
 		local Priority = States["Combat/Selection/Target"].Value
-		local HitPart = HitParts[States["Combat/Silent/Part"].Value] or HitParts.Head
+		-- the same parts as silent aim; "Mixed" is a roll per shot, so the camera takes the head
+		local HitPart = Game.HitParts[States["Combat/Silent/Part"].Value] or Game.HitParts.Head
 		local Zombies = workspace:FindFirstChild("Zombies")
 
 		return Targeting.GetClosest({
@@ -117,6 +105,7 @@ return function(self)
 			FOV = FOV or States["Combat/Aim/FOV"].Value,
 			Extra = if Enabled["Include Zombies"] and Zombies then Zombies:GetChildren() else nil,
 			Mode = if Priority == "Near Crosshair" then "Mouse" elseif Priority == "Nearest" then "Player" else "Both",
+			Score = Game.PriorityScore(Priority),
 			Parts = HitPart.Parts,
 			ClosestPart = HitPart.ClosestPart,
 		})
@@ -247,6 +236,7 @@ return function(self)
 	-- go where you are looking.
 	local OnSince, AutoSince = nil, nil
 	local Pressed, PressedItem = false, nil
+	local PressAfter = 0 -- not pressed again before this
 
 	local function Release(Character)
 		if Pressed then
@@ -363,12 +353,16 @@ return function(self)
 			-- an automatic gun keeps firing while held, any other mode fires once per press
 			if Item.FireMode ~= "Automatic" then
 				Release(Character)
+			elseif not Character.UsingItem or not Character.UseItemInput then
+				-- the game's fire loop is over (your own click, a shove, a fall), or never began (a menu open)
+				Release(Character)
+				PressAfter = os.clock() + 0.15
 			end
 			return
 		end
 
 		-- the player is already firing, or the gun is not ready for the next shot
-		if Character.UseItemInput or workspace:GetServerTimeNow() < (Item.NextShotValid or 0) then
+		if Character.UseItemInput or os.clock() < PressAfter or workspace:GetServerTimeNow() < (Item.NextShotValid or 0) then
 			return
 		end
 
@@ -418,19 +412,35 @@ return function(self)
 	end
 
 	local function DrawBox(Camera, Target, Color, Opacity)
-		local Frame, Size = Target:GetBoundingBox()
-		local Half = Size / 2
+		local Boxes = {} -- { CFrame, half size }
+		local Real = Game.HitboxRealSizes
+
+		if Real and next(Real) then
+			-- the hitbox expander is on: the body's own parts at their real size, not the model with what was added
+			for _, Name in Game.HitParts.Closest.Parts do
+				local Part = Target:FindFirstChild(Name)
+				if Part then
+					table.insert(Boxes, { Part.CFrame, (Real[Part] or Part.Size) / 2 })
+				end
+			end
+		else
+			local Frame, Size = Target:GetBoundingBox()
+			table.insert(Boxes, { Frame, Size / 2 })
+		end
+
 		local MinX, MinY, MaxX, MaxY = math.huge, math.huge, -math.huge, -math.huge
 
-		for X = -1, 1, 2 do
-			for Y = -1, 1, 2 do
-				for Z = -1, 1, 2 do
-					local Point = Camera:WorldToViewportPoint(Frame * (Half * Vector3.new(X, Y, Z)))
-					if Point.Z <= 0 then
-						return
+		for _, Box in Boxes do
+			for X = -1, 1, 2 do
+				for Y = -1, 1, 2 do
+					for Z = -1, 1, 2 do
+						local Point = Camera:WorldToViewportPoint(Box[1] * (Box[2] * Vector3.new(X, Y, Z)))
+						if Point.Z <= 0 then
+							return
+						end
+						MinX, MinY = math.min(MinX, Point.X), math.min(MinY, Point.Y)
+						MaxX, MaxY = math.max(MaxX, Point.X), math.max(MaxY, Point.Y)
 					end
-					MinX, MinY = math.min(MinX, Point.X), math.min(MinY, Point.Y)
-					MaxX, MaxY = math.max(MaxX, Point.X), math.max(MaxY, Point.Y)
 				end
 			end
 		end

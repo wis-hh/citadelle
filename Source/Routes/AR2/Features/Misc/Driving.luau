@@ -141,7 +141,8 @@ return function(self)
 	--// Handling
 	-- Each change is worked out from the value the vehicle came with, kept the first time it is changed, so moving a
 	-- slider or turning a mod off puts back exactly what the game had.
-	local Originals = setmetatable({}, { __mode = "k" }) -- table or instance -> { key = original }
+	-- not weak: an Instance's handle can be collected while it lives, and the changed value would be taken as its own
+	local Originals = {} -- table or instance -> { key = original }
 
 	local function Set(Object, Key, Value)
 		local Saved = Originals[Object]
@@ -272,7 +273,8 @@ return function(self)
 	Game.Vehicle = { FlipUpright = FlipUpright }
 
 	local function KeyDown(Key)
-		return UserInputService:IsKeyDown(Key) and UserInputService:GetFocusedTextBox() == nil
+		-- with free cam on the keys fly the camera, not the vehicle
+		return not Game.FreeCamActive and UserInputService:IsKeyDown(Key) and UserInputService:GetFocusedTextBox() == nil
 	end
 
 	Tracker.Connection(RunService.RenderStepped:Connect(function()
@@ -333,6 +335,15 @@ return function(self)
 		local Ok, Result = pcall(workspace.Blockcast, workspace, Pivot * BoxOffset, BoxSize, Direction, CastParams)
 
 		return if Ok then Result else nil
+	end
+
+	-- whether the ground is at or above the bottom of the vehicle. The shapecast does not see what it already overlaps,
+	-- so a vehicle set down into the floor would otherwise keep going down
+	local function Grounded(Controller)
+		local Pivot = Controller.Instance:GetPivot()
+		local Middle = (Pivot * BoxOffset).Position
+
+		return workspace:Raycast(Middle, Vector3.new(0, -(BoxSize.Y / 2 + 3), 0), CastParams) ~= nil
 	end
 
 	-- The height limit: how far above the ground the vehicle may be taken. The ground is the first thing below the seat
@@ -706,7 +717,7 @@ return function(self)
 			Place(Controller, Flight * Delta, TurnAbout(Seat, SeatGoal(Seat, Look), 8, Delta, MaxSpin))
 
 			-- on the way down: let go once the ground is a few studs below, or after a long time with none
-			if Landing and (Cast(Controller, Vector3.new(0, -3, 0)) or os.clock() - LandingSince > 25) then
+			if Landing and (Cast(Controller, Vector3.new(0, -3, 0)) or Grounded(Controller) or os.clock() - LandingSince > 25) then
 				Landing = false
 			end
 

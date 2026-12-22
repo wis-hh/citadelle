@@ -46,16 +46,16 @@
 ### 👁️ Visuals
 
 - Player ESP with skeletons, chams, off-screen arrows, flags and an editable preview
-- Zombie, loot and vehicle ESP, loot filters, and players on the map
+- Zombie ESP with its own preview, loot and vehicle ESP, loot filters, and players on the map
 - Event Finder
 - Fullbright, fog, sky, clouds and color controls
 - Field of view, zoom and screen effect removals
 - Costume, body and weapon cosmetics
-- Skin changer with 3D previews, for any weapon skin in the game
+- Skin changer with 3D previews, for any weapon skin in the game, and character skins (clothing and gear, on your screen)
 
 ### 🏃 Movement
 
-- Fly, Free Cam, Spider, Anti Aim, Fake Lag and Spin Bot
+- Fly with a safe takeoff, Free Cam, Spider and Spin Bot
 - Sprint and aim options, Bunny Hop, instant vault, equipping on ladders and in seats and shooting a carried gun without taking it out
 - Spectate with a panel of what the server sends about the player, teleport to a player or vehicle, and respawn options
 

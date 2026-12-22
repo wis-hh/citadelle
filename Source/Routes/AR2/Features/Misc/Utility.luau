@@ -288,13 +288,120 @@ return function(self)
 	-- Here those two steps are taken as soon as the corpse camera starts, so neither wait happens: you look at your body
 	-- until the new character is there, which switches the camera away before the death screen is due. The game has a
 	-- QuickRespawn setting too, but it ends on the Home menu, where Play still has to be pressed.
-	-- When the server lets you spawn is its call. The request is repeated in case it came too early, the death screen is
-	-- held back meanwhile (DeathScreen.Start is replaced and put back, nothing is hooked), and if no character has come
-	-- after Timeout seconds it is shown after all.
+	-- When the server lets you spawn is its call. Like the Respawn button this asks once: a second request makes the
+	-- server send a second character. The death screen is held back meanwhile (DeathScreen.Start is replaced and put
+	-- back, nothing is hooked), and if the server has sent nothing after Timeout seconds it is shown after all.
 	local DeathScreen = Game.Interface.DeathScreen
 	local OriginalStart = DeathScreen.Start
-	local ResendEvery, Timeout = 3, 15
+	local Timeout, BuildLimit = 15, 45
 	local Death = nil -- the corpse camera's StartTime for the death being respawned from
+
+	--// One character at a time
+	-- The game's "Load Character" (Classes/Players.lua) unloads your character, then builds the new one, which waits for
+	-- the map and the floor around it, up to 30 seconds, before you are given it. It cannot run twice at once: a second
+	-- one arriving meanwhile has nothing to unload yet, both build, and whichever ends last is the one you hold. When that
+	-- is the older one, which the server has replaced, you are left looking and moving at its spawn with nothing to see
+	-- and no way to move, while your real character stands somewhere else. So one arriving while another is being built
+	-- waits for it, and is then run as usual, which unloads the older one properly.
+	local Arrived = nil -- when "Load Character" last came
+	local Building, Next = nil, nil -- since when a character is being built, and the one that came meanwhile
+
+	-- Debug builds write each spawn down in Citadelle/spawnlog.txt
+	local Lines = {}
+	local function Record(Text)
+		if _P.cfg == "Debug" then
+			table.insert(Lines, `{os.date("%X")}  {Text}`)
+			while #Lines > 60 do
+				table.remove(Lines, 1)
+			end
+			pcall(writefile, "Citadelle/spawnlog.txt", table.concat(Lines, "\n"))
+		end
+	end
+
+	-- what became of a character the server sent, a while later
+	local Count = 0
+	local function Look(Number, Model)
+		local Ok, Text = pcall(function()
+			local Current = Game.Classes.Players.get()
+			local Held = Current and Current.Character
+			local Root = Model:FindFirstChild("HumanoidRootPart")
+
+			return `character {Number}: in the world {Model:IsDescendantOf(workspace)}, `
+				.. `anchored {Root and Root.Anchored}, the one you hold {Held ~= nil and Held.Instance == Model}, `
+				.. `the one Roblox says is yours {LocalPlayer.Character == Model}`
+		end)
+		Record(if Ok then Text else `character {Number}: could not look: {Text}`)
+	end
+
+	local Handlers
+	for _, Value in debug.getupvalues(Game.Libraries.Network.Add) do
+		if type(Value) == "table" and type(rawget(Value, "Load Character")) == "function" then
+			Handlers = Value
+			break
+		end
+	end
+
+	if Handlers then
+		local Load = Handlers["Load Character"]
+
+		local function Loaded(Data)
+			Arrived = os.clock()
+
+			if Building and os.clock() - Building < BuildLimit then
+				Record("another character arrived while one is being built: it waits its turn")
+				Next = Data
+				-- should the one being built never finish
+				task.delay(BuildLimit, function()
+					if Next == Data then
+						Next, Building = nil, nil
+						Loaded(Data)
+					end
+				end)
+				return
+			end
+
+			while Data do
+				Building, Next = os.clock(), nil
+				Count += 1
+				local Number, Model = Count, Data.Instance
+				Record(`character {Number} arrived`)
+
+				local Ok, Error = pcall(Load, Data)
+
+				-- the game takes its death screen away only from that screen's own button: one left up (shown before the
+				-- character came) would cover the live character
+				if Ok then
+					pcall(function()
+						local Interface = Game.Libraries.Interface
+						if Interface:IsVisible("DeathScreen") then
+							Interface:Hide("DeathScreen")
+							Record(`character {Number}: took the death screen away`)
+						end
+					end)
+				end
+
+				Record(if Ok then `character {Number} built` else `character {Number} failed to build: {Error}`)
+				task.delay(5, Look, Number, Model)
+				task.delay(40, Look, Number, Model)
+
+				Data = Next
+				if not Ok then
+					warn("[Citadelle] loading your character:", Error)
+				end
+			end
+
+			Building = nil
+		end
+
+		Handlers["Load Character"] = Loaded
+		Base.OnCleanup(function()
+			if Handlers["Load Character"] == Loaded then
+				Handlers["Load Character"] = Load
+			end
+		end)
+	else
+		warn("[Citadelle] respawn: the game's load message was not found")
+	end
 
 	local function CorpseCamera()
 		local Ok, Camera = pcall(Game.Libraries.Cameras.GetCamera, Game.Libraries.Cameras, "Corpse")
@@ -307,7 +414,6 @@ return function(self)
 	end
 
 	local function Respawn(This)
-		local Arrived = false
 		local Began = os.clock()
 
 		-- the game's own steps can wait for as long as the server likes, so they run beside the timer below
@@ -323,23 +429,22 @@ return function(self)
 			end
 		end)
 
-		local Asked = Began
-		while Death == This and os.clock() - Began < Timeout do
-			task.wait(0.1)
-
-			if Alive() then
-				Arrived = true
+		while Death == This and not Alive() do
+			-- once the server has sent the character, the game is given the time to build it
+			if Arrived and Arrived >= Began then
+				if os.clock() - Arrived >= BuildLimit then
+					break
+				end
+			elseif os.clock() - Began >= Timeout then
 				break
 			end
 
-			if os.clock() - Asked >= ResendEvery then
-				Asked = os.clock()
-				pcall(function() Game.Libraries.Network:Send("Spawn In Character") end)
-			end
+			task.wait(0.1)
 		end
 
-		if Death == This and not Arrived then
+		if Death == This and not Alive() then
 			Death = nil
+			Record("no character in time: showing the death screen")
 			Notify("The server did not respawn you, here is the death screen.", "info")
 			OriginalStart(DeathScreen)
 		end
@@ -415,11 +520,10 @@ return function(self)
 	-- away itself when the character arrives, and a few seconds after that is all it ever needs. So:
 	--   a character is in the world but the cover is still up for ClearAfter seconds: it missed the arrival, the cover is
 	--     taken away;
-	--   no character after ResendAfter seconds: the "Spawn In Character" request is sent once more, in case it was lost;
-	--   still none after MenuAfter seconds: the Play menu is opened (Fix Respawn Screen), so the spawn can be asked for
+	--   no character after MenuAfter seconds, and none being built: the Play menu is opened (Fix Respawn Screen), so the spawn can be asked for
 	--     again by hand. Whether the server then places you is its call.
-	local ClearAfter, ResendAfter, MenuAfter = 2.5, 6, 14
-	local Since, Resent, Menued = nil, false, false
+	local ClearAfter, MenuAfter = 2.5, 14
+	local Since, Menued = nil, false
 
 	local function LoadingText()
 		local Ok, Text = pcall(function()
@@ -435,7 +539,7 @@ return function(self)
 			task.wait(0.5)
 
 			if not States["Misc/AutoFixLoading"].Value or LoadingText() ~= "LOADING CHARACTER..." then
-				Since, Resent, Menued = nil, false, false
+				Since, Menued = nil, false
 				continue
 			end
 
@@ -446,15 +550,11 @@ return function(self)
 			if Current and Current.Character then
 				if Waited >= ClearAfter then
 					Game.FixRespawn()
-					Since, Resent, Menued = nil, false, false
+					Since, Menued = nil, false
 				end
-			elseif Waited >= MenuAfter and not Menued then
+			elseif Waited >= MenuAfter and not Menued and not Building then
 				Menued = true
 				Game.FixRespawn()
-			elseif Waited >= ResendAfter and not Resent then
-				Resent = true
-				Notify("Still loading, asking the server to spawn you again.", "info")
-				pcall(function() Game.Libraries.Network:Send("Spawn In Character") end)
 			end
 		end
 	end)

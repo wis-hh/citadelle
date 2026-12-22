@@ -1,4 +1,4 @@
---// Weapon skins: the game's own, put on any gun
+--// Skins: the game's weapon skins, put on any gun, and its clothing and gear, worn on your character
 -- A skin is a module under ReplicatedStorage.WeaponSkins holding, per pattern, a texture and a tint for two channels.
 -- The game paints a gun by the SkinId the server keeps on the item (Libraries/GunBuilder.lua applyFirearmSkin). The
 -- same painting is done here to the model in your hands, so any skin shows on your screen. For a skin your account
@@ -47,6 +47,93 @@ Window.Flags[Flag] = Choices
 if Window.UnclaimedValues and Window.UnclaimedValues[Flag] ~= nil then
 	Choices:Set(Window.UnclaimedValues[Flag])
 	Window.UnclaimedValues[Flag] = nil
+end
+
+--// Character skins: an item of the game's worn on your own screen over what you really wear, a choice per slot
+-- Shirts and trousers that are only a texture are kept on the server, so of those slots only the 3D ones can be shown.
+Skins.Slots = { "Hat", "Accessory", "Vest", "Backpack", "Belt", "Top", "Bottom" }
+
+local OutfitFlag = "Skins/Outfit"
+local OutfitListeners = {}
+local Outfit = { Value = {}, ResetTo = { Value = {} } } -- slot -> item name
+
+function Outfit:Set(Value)
+	self.Value = if type(Value) == "table" then table.clone(Value) else {}
+	for _, Listener in OutfitListeners do
+		task.spawn(Listener)
+	end
+end
+
+Window.Flags[OutfitFlag] = Outfit
+if Window.UnclaimedValues and Window.UnclaimedValues[OutfitFlag] ~= nil then
+	Outfit:Set(Window.UnclaimedValues[OutfitFlag])
+	Window.UnclaimedValues[OutfitFlag] = nil
+end
+
+function Skins.Outfit(): { [string]: string }
+	return Outfit.Value
+end
+
+function Skins.Wear(Slot: string, Name: string?)
+	local New = table.clone(Outfit.Value)
+	New[Slot] = Name
+	Outfit:Set(New)
+end
+
+function Skins.Undress()
+	Outfit:Set({})
+end
+
+function Skins.OnOutfit(Listener)
+	table.insert(OutfitListeners, Listener)
+end
+
+local Worn = nil -- slot -> { { Name, Label, Template } } by label, once the game's data is read
+
+function Skins.Wearables()
+	if Worn then
+		return Worn
+	end
+
+	local Items, ItemData = Aside(function()
+		return Game.Libraries.Resources:Find("ReplicatedStorage.Assets.Items"), Game.Configs.ItemData
+	end)
+	if not (Items and ItemData) then
+		return nil
+	end
+
+	local Found, Taken = {}, {}
+	for _, Slot in Skins.Slots do
+		Found[Slot] = {}
+	end
+
+	for Name, Config in ItemData do
+		local Slot = Config.EquipSlot
+		local List = Slot and Found[Slot]
+		if not List or ((Slot == "Top" or Slot == "Bottom") and not Config.Is3DClothing) then
+			continue
+		end
+
+		local Model = Config.RealName or Config.DisplayName
+		local Template = (Model and Items:FindFirstChild(Model)) or Items:FindFirstChild(Name)
+		if Template then
+			local Label = Config.DisplayName or Name
+			if Taken[Label] then
+				Label = `{Label} ({Name})`
+			end
+			Taken[Label] = true
+			table.insert(List, { Name = Name, Label = Label, Template = Template, Clothing = Config.Is3DClothing == true })
+		end
+	end
+
+	for _, List in Found do
+		table.sort(List, function(A, B)
+			return A.Label < B.Label
+		end)
+	end
+
+	Worn = Found
+	return Worn
 end
 
 function Skins.OnChanged(Listener)
@@ -347,7 +434,19 @@ end
 -- the skin the server has on what you hold, put back when yours is taken off
 local function RealSkin(Own, Name)
 	local Item = Own.EquippedItem
-	return Item and Item.Name == Name and Skins.ById[Item.SkinId]
+	if Item and Item.Name == Name then
+		return Skins.ById[Item.SkinId]
+	end
+
+	local Equipment = Own.Inventory and Own.Inventory.Equipment
+	for _, Slot in { "Primary", "Secondary" } do
+		local Gun = Equipment and Equipment[Slot]
+		if Gun and Gun.Name == Name then
+			return Skins.ById[Gun.SkinId]
+		end
+	end
+
+	return nil
 end
 
 function Skins.Apply()

@@ -583,6 +583,7 @@ return function(self)
 	local SightParams = RaycastParams.new()
 	SightParams.FilterType = Enum.RaycastFilterType.Exclude
 	SightParams.IgnoreWater = true
+	SightParams.RespectCanCollide = true
 
 	local function CanSee(Entry, Camera, Now)
 		if Now < (Entry.NextSight or 0) then
@@ -599,6 +600,13 @@ return function(self)
 		local Characters = workspace:FindFirstChild("Characters")
 		if Characters then
 			table.insert(Ignore, Characters)
+		end
+		local Effects = workspace:FindFirstChild("Effects")
+		if Effects then
+			table.insert(Ignore, Effects)
+		end
+		if Targeting.Vehicle then
+			table.insert(Ignore, Targeting.Vehicle)
 		end
 		SightParams.FilterDescendantsInstances = Ignore
 
@@ -737,13 +745,16 @@ return function(self)
 			-- fitted, but the whole box is past an edge of the screen
 			if Left and (Right < 0 or Left > HalfW * 2 or Bottom < 0 or Top > HalfH * 2) then
 				Left, OffScreen = nil, true
+			elseif not Left and Relative.Z > 0 then
+				-- just behind the camera: no box fits, but they are off screen all the same
+				OffScreen = true
 			end
 		end
 
 		if not Left then
 			-- Off screen gets an arrow. Otherwise the camera is inside or touching the body: nothing is drawn for
 			-- that moment rather than a box stretched across the screen.
-			if OffScreen and Settings.Arrows then
+			if OffScreen and Settings.Arrows and not Dead then
 				local Color, Opacity = Pick(Squad, Settings, Settings.ArrowColor, Settings.ArrowOpacity)
 				if Warned then
 					Color, Opacity = Settings.WarnColor, Settings.WarnOpacity
@@ -877,10 +888,11 @@ return function(self)
 		Kit.Begin()
 
 		if not Enabled and not Chams then
-			-- everything off: hide the chams once, then do nothing until something is switched back on
+			-- everything off: drop every entry once, then do nothing until something is switched back on. Kept, those of
+			-- people who leave or respawn meanwhile would keep their connections and adornments
 			if not Hidden then
 				for _, Entry in Entries do
-					HideChams(Entry)
+					Remove(Entry)
 				end
 				Hidden = true
 			end

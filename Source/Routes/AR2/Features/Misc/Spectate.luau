@@ -29,6 +29,16 @@ return function(self)
 		return Current and Current.Instance
 	end
 
+	-- puts the game's own values back on its camera
+	local function Restore()
+		if Saved then
+			local Camera = Saved.Camera
+			Camera.CFrame, Camera.Focus, Camera.FieldOfView = Saved.CFrame, Saved.Focus, Saved.FieldOfView
+			Saved = nil
+			Game.RealView = nil
+		end
+	end
+
 	-- the head and its accessories are hidden in first person so they do not block the view
 	local function Unhide()
 		for Part in Hidden do
@@ -124,16 +134,6 @@ return function(self)
 		Camera.CFrame = Rotation + Position
 	end
 
-	-- puts the game's own values back on its camera
-	local function Restore()
-		if Saved then
-			local Camera = Saved.Camera
-			Camera.CFrame, Camera.Focus, Camera.FieldOfView = Saved.CFrame, Saved.Focus, Saved.FieldOfView
-			Saved = nil
-			Game.RealView = nil
-		end
-	end
-
 	local function Release()
 		Unhide()
 		Restore()
@@ -164,7 +164,10 @@ return function(self)
 	RunService:BindToRenderStep("Citadelle Spectate", Enum.RenderPriority.Last.Value, function(Delta)
 		local Camera = GameCamera()
 		local Player = Game.SpectateTarget
-		Player = Player and Player.Parent == Players and Player or nil
+		if Player and Player.Parent ~= Players then
+			-- they left: kept, the aim features and zoom would stay off with no sign why
+			Player, Game.SpectateTarget = nil, nil
+		end
 
 		-- spectating someone comes first
 		if States["Misc/FreeCam/Enabled"].Value and not Player and Camera then
@@ -240,7 +243,7 @@ return function(self)
 	end)
 
 	--// Info panel
-	-- Everything the server sends this client about whoever is being watched, drawn on the card the Movement tab makes.
+	-- Everything the server sends this client about whoever is being watched, drawn on the card the Utility tab makes.
 	-- Their inventory is left out: the server only sends it when asked, and it tells them who asked.
 	local Pinged = { Root = nil } -- what "Replication Update" last said about the watched character
 	local Shots = {} -- character -> { Count, At, Weapon }, from "Replicate Shot"

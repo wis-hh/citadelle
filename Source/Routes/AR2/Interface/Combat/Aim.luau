@@ -6,85 +6,378 @@ local Targeting = require("@core/Targeting")
 -- the player list's marks are kept on their own, so that loading a config never changes who is on the list
 local Marked = "Citadelle/players.json"
 
--- Two tabs. Aimbot holds everything that picks or hits a target, Hit Effects what shows and sounds where your shots went: bullet
--- tracers, hit notifications and hit sounds. Each feature is one toggle and its tuning sits behind the toggle's cog, so
--- a tab reads as a list of features. The Selection section says who gets targeted, for silent aim, camera aim, the
--- trigger bot and grenades, and holds the player list: whitelisted people never are, marked ones come first.
+-- The Aimbot tabs: Ragebot and Legitbot (only what belongs to that way of aiming), Weapons (the gun and its shots,
+-- whoever aims them) and Targets (what the aim features and grenades share). Every row stays on screen; only options that belong to one mode of a dropdown hide.
 -- Not offered: AR2 has no downed state and no safe zones, and the client is never sent other players' health.
 return function(self)
-	local Tab = Base.Window:Tab({
-		Name = "Aimbot",
+	local RageTab = Base.Window:Tab({
+		Name = "Ragebot",
+		Icon = "robot",
+	})
+	local LegitTab = Base.Window:Tab({
+		Name = "Legitbot",
 		Icon = "target",
 	})
+	local WeaponsTab = Base.Window:Tab({
+		Name = "Weapons",
+		Icon = "bullet",
+	})
+	local TargetsTab = Base.Window:Tab({
+		Name = "Targets",
+		Icon = "user",
+	})
 
-	--@ ragebot
+	--@ main
 	do
-		local Section = Tab:Section({ Name = "Ragebot", Icon = "robot", Side = 1, Description = "Picks a target on its own, aims every shot at it and fires" })
+		local Section = RageTab:Section({ Name = "Main", Icon = "robot", Side = 1 })
 
 		local Enabled = Section:Toggle({
 			Name = "Enabled",
 			Default = false,
 			KeybindName = "Ragebot",
-			Description = "Targets anyone in range, on screen or not. Range, team check and zombies come from Selection.",
+			Tooltip = "Targets anyone in range, on screen or not. Range, team check and zombies come from the Targets tab, wall and bullet options from the Weapons tab.",
 			Flag = "Combat/Rage/Enabled",
 		})
 
-		Section:Segmented({
-			Name = "Hit Part",
-			Options = { "Head", "Torso", "Auto" },
-			Default = "Auto",
-			Tooltip = "Auto takes the head, then the body, then limbs, whichever can be hit.",
-			Flag = "Combat/Rage/Part",
-			DependsOn = Enabled,
-		})
-		Section:Segmented({
-			Name = "Priority",
-			Options = { "Nearest", "Crosshair" },
-			Default = "Nearest",
-			Tooltip = "Nearest is closest to you, Crosshair is closest to where you look.",
-			Flag = "Combat/Rage/Priority",
-			DependsOn = Enabled,
-		})
 		Section:Toggle({
 			Name = "Auto Fire",
 			Default = true,
 			Tooltip = "Fires by itself while there is a target. Off: shots still go to the target when you fire.",
 			Flag = "Combat/Rage/Fire",
-			DependsOn = Enabled,
 		})
+
 		Section:Toggle({
 			Name = "Visible Only",
 			Default = true,
-			Tooltip = "Only targets a part that can be seen from your camera. Off: also targets people behind walls, so pair it with Wallbang.",
+			Tooltip = "Only targets what a shot from you can reach: in the open, through walls with Wallbang, or round cover with Manipulation (both under Weapons). Off: when nobody can be reached, aims at someone anyway.",
 			Flag = "Combat/Rage/Visible",
-			DependsOn = Enabled,
 		})
+
 		Section:Toggle({
-			Name = "Wallbang",
+			Name = "Auto Penetration",
 			Default = false,
-			Tooltip = "Shots pass through what is in the way of the target.",
+			Tooltip = "Ragebot shots pass through what is in the way of the target. Weapons > Wallbang does it for every shot.",
 			Flag = "Combat/Rage/Wallbang",
-			DependsOn = Enabled,
 		})
+
 		Section:Toggle({
 			Name = "Force Head Hits",
 			Default = false,
-			Tooltip = "A hit on the body counts as a headshot.",
+			Tooltip = "A ragebot hit on the body counts as a headshot. Weapons > Always Head does it for every shot.",
 			Flag = "Combat/Rage/Head",
-			DependsOn = Enabled,
 		})
+
 		Section:Toggle({
 			Name = "Auto Reload",
 			Default = true,
 			Tooltip = "Reloads by itself when the gun is empty, without turning on Auto Reload.",
 			Flag = "Combat/Rage/Reload",
-			DependsOn = Enabled,
 		})
+	end
+
+	--@ gun mods
+	do
+		local Section = WeaponsTab:Section({ Name = "Gun Mods", Icon = "bullet", Side = 1 })
+
+		local NoRecoil = Section:Toggle({
+			Name = "No Recoil",
+			Default = false,
+			Tooltip = "Removes the kick your gun and camera get when you fire.",
+			Flag = "Combat/Guns/NoRecoil",
+		})
+
+		-- a partial cut, only meaningful while No Recoil is off
+		Section:Slider({
+			Name = "Recoil Reduction",
+			Min = 0,
+			Max = 100,
+			Default = 0,
+			Suffix = "%",
+			Tooltip = "Cuts the kick by this share instead of removing it.",
+			Flag = "Combat/Guns/RecoilReduction",
+		})
+
+		Section:Toggle({
+			Name = "No Spread",
+			Default = false,
+			Tooltip = "Bullets go where you aim, moving or not. Shotgun pellets still fan out.",
+			Flag = "Combat/Guns/NoSpread",
+		})
+
+		Section:Toggle({ Name = "No Sway", Default = false, Tooltip = "Holds the gun still: no bob from walking, no lag behind your mouse, no dip on crouching. This is where a scoped shot points. Recoil is its own option.", Flag = "Combat/Guns/NoSway" })
+
+		Section:Toggle({
+			Name = "All Fire Modes",
+			Default = false,
+			Tooltip = "Every gun can switch between semi, burst and automatic. The server may not agree with modes a gun does not have.",
+			Flag = "Combat/Guns/AllFireModes",
+		})
+
+		Section:Toggle({
+			Name = "Always Suppressed",
+			Default = false,
+			Tooltip = "No tracer and a quieter sound on your screen.",
+			Flag = "Combat/Guns/Suppressed",
+		})
+	end
+
+	--@ bullet mods
+	do
+		local Section = WeaponsTab:Section({ Name = "Bullet Mods", Icon = "bomb", Side = 1 })
+
+		local Wallbang = Section:Toggle({
+			Name = "Wallbang",
+			Default = false,
+			Tooltip = "Shots go through walls when a player or zombie is behind them. Missed shots still hit walls. The server may reject hits through walls.",
+			Flag = "Combat/Guns/Wallbang",
+		})
+
+		Wallbang:Settings():Slider({
+			Name = "Max Walls",
+			Min = 1,
+			Max = 20,
+			Default = 8,
+			Tooltip = "The most walls one shot goes through. A path with more is left as a normal shot.",
+			Flag = "Combat/Guns/Wallbang/Max",
+		})
+
+		local Manipulation = Section:Toggle({
+			Name = "Manipulation",
+			Default = false,
+			Tooltip = "When a shot is blocked, aims at a part or edge of the target that is not, and if need be starts it from around your head where the way is clear. Targets it can reach behind cover are picked too. The server may refuse it.",
+			Flag = "Combat/Guns/Manipulation",
+		})
+
+		Section:Slider({ Name = "Shift Distance", Min = 1.5, Max = 10.5, Default = 4.5, Decimals = 1, Suffix = "st", Flag = "Combat/Guns/ManipulationRange" })
+
+		local LoadTargets = Section:Toggle({
+			Name = "Load Far Targets",
+			Default = false,
+			Tooltip = "Shooting at someone far away builds the map around them and draws their character as if near, for a while. How often the server updates where they are is up to it.",
+			Flag = "Combat/Guns/LoadTargets",
+		})
+
+		LoadTargets:Settings():Slider({
+			Name = "Keep Loaded",
+			Min = 5,
+			Max = 60,
+			Default = 15,
+			Suffix = " s",
+			Tooltip = "How long after your last shot at them.",
+			Flag = "Combat/Guns/LoadTargets/Time",
+		})
+
+		Section:Toggle({
+			Name = "Shoot From Inventory",
+			Default = false,
+			KeybindName = "Shoot From Inventory",
+			Tooltip = "With no gun in your hands, the fire button shoots a gun you carry without taking it out. A melee weapon still swings. The server may refuse these shots.",
+			Warning = true,
+			Flag = "Combat/Guns/FromInventory",
+		})
+
+		Section:Toggle({
+			Name = "Always Head",
+			Default = false,
+			Tooltip = "Shots on a player or zombie count as headshots.",
+			Flag = "Combat/Guns/AlwaysHead",
+		})
+
+		local Instant = Section:Toggle({
+			Name = "Instant Hit",
+			Default = false,
+			Tooltip = "Bullets land the moment you fire. The server is told about the hit after, see Match Travel Time.",
+			Flag = "Combat/Guns/InstantHit",
+		})
+
+		local Match = Section:Toggle({
+			Name = "Match Travel Time",
+			Default = true,
+			Tooltip = "Holds the hit back from the server until the bullet would really have got there, so it does not arrive too fast. Damage numbers and the kill come that much later, the impact on your screen does not.",
+			Flag = "Combat/Guns/InstantDelay",
+		})
+
+		Section:Slider({
+			Name = "Travel Time",
+			Min = 10,
+			Max = 100,
+			Default = 100,
+			Suffix = "%",
+			Tooltip = "How much of the flight the hit is held for. The server may refuse a hit with too little.",
+			Flag = "Combat/Guns/InstantDelay/Share",
+		})
+	end
+
+	--@ reloading and ammo
+	do
+		local Section = WeaponsTab:Section({ Name = "Reloading and Ammo", Icon = "cube", Side = 2 })
+
+		Section:Toggle({ Name = "Instant Reload", Default = false, Tooltip = "Finishes a reload straight away.", Flag = "Combat/Guns/InstantReload" })
+
+		Section:Toggle({ Name = "Switch When Empty", Default = false, Tooltip = "When your gun runs dry, takes out your other primary or secondary that still has rounds, instead of reloading.", Flag = "Combat/Guns/AutoSwitch" })
+
+		Section:Toggle({ Name = "Auto Reload", Default = false, Tooltip = "Reloads by itself when your gun runs empty.", Flag = "Combat/Guns/AutoReload" })
+
+		Section:Toggle({
+			Name = "Keep Firing",
+			Default = true,
+			Tooltip = "Holding the fire button on an automatic gun keeps shooting after a reload, without letting go.",
+			Flag = "Combat/Guns/KeepFiring",
+		})
+
+		local Fill = Section:Toggle({
+			Name = "Auto Fill Mags",
+			Default = false,
+			Tooltip = "Fills empty magazines from the ammo you carry.",
+			Flag = "Combat/Guns/AutoFillMags",
+		})
+
+		Section:Slider({
+			Name = "Minimum Rounds",
+			Min = 1,
+			Max = 60,
+			Default = 10,
+			Tooltip = "A magazine is only filled when at least this many rounds would go into it.",
+			Flag = "Combat/Guns/MinFillRounds",
+		})
+
+		Section:Toggle({
+			Name = "Grab Ground Ammo",
+			Default = false,
+			Tooltip = "Picks up ammo within reach when you have room for it.",
+			Flag = "Combat/Guns/GrabAmmo",
+		})
+	end
+
+	--@ hitbox expander
+	do
+		local Section = WeaponsTab:Section({ Name = "Hitbox Expander", Icon = "cube", Side = 2 })
+
+		local Enabled = Section:Toggle({
+			Name = "Enabled",
+			Default = false,
+			Keybind = Enum.KeyCode.H,
+			KeybindName = "Hitbox Expander",
+			Color = Color3.fromRGB(255, 90, 90),
+			ColorAlpha = 0.6,
+			Tooltip = "Makes enemy heads bigger so shots land more easily.",
+			Flag = "Combat/Hitbox/Enabled",
+		})
+
+		local Settings = Enabled:Settings()
+		Settings:Toggle({ Name = "Visualize", Default = true, Tooltip = "Shows the enlarged heads.", Flag = "Combat/Hitbox/Visualize" })
+		Settings:Segmented({
+			Name = "Material",
+			Options = { "Neon", "Glass", "Flat" },
+			Default = "Glass",
+			Tooltip = "How the shown heads look.",
+			Flag = "Combat/Hitbox/Material",
+		})
+		Settings:Slider({
+			Name = "Update Every",
+			Min = 0,
+			Max = 1000,
+			Default = 100,
+			Suffix = "ms",
+			Tooltip = "Higher is lighter on FPS.",
+			Flag = "Combat/Hitbox/Rate",
+		})
+
+		Section:Slider({
+			Name = "Head Size",
+			Min = 0,
+			Max = 100,
+			Default = 0,
+			Suffix = "st",
+			Tooltip = "Edge length of the enlarged head. Anything smaller than the real head leaves it alone.",
+			Flag = "Combat/Hitbox/Multiplier",
+		})
+		Section:Chips({
+			Name = "Apply To",
+			Options = { "Players", "Zombies", "Teammates" },
+			Default = { "Players" },
+			Multi = true,
+			Flag = "Combat/Hitbox/Targets",
+			Tooltip = "Whose heads are enlarged.",
+		})
+		Section:Slider({
+			Name = "Range",
+			Min = 50,
+			Max = 2000,
+			Default = 500,
+			Suffix = "st",
+			Tooltip = "Only heads this close are enlarged.",
+			Flag = "Combat/Hitbox/Range",
+		})
+	end
+
+	--@ grenades
+	do
+		local Section = WeaponsTab:Section({ Name = "Grenades", Icon = "bomb", Side = 2 })
+
+		local Throw = Section:Toggle({
+			Name = "Grenade Aim",
+			Default = false,
+			Tooltip = "Lands grenades on the selected target, leading it while it runs. With Silent Aim's Use FOV on, only targets inside that circle.",
+			Flag = "Combat/Grenades/ThrowAim",
+		})
+		Throw:Settings():Slider({
+			Name = "Aim Hold Tail",
+			Min = 0,
+			Max = 1,
+			Default = 0.4,
+			Decimals = 2,
+			Suffix = "s",
+			Tooltip = "How long the aim is kept after you let go.",
+			Flag = "Combat/Grenades/HoldTail",
+		})
+		Section:Slider({
+			Name = "Range",
+			Min = 10,
+			Max = 150,
+			Default = 60,
+			Suffix = "st",
+			Tooltip = "Only targets this close are aimed at.",
+			Flag = "Combat/Grenades/Range",
+		})
+		Section:Slider({
+			Name = "Tolerance",
+			Min = 1,
+			Max = 10,
+			Default = 2,
+			Suffix = "st",
+			Tooltip = "Only aimed when the simulated landing is this close to the target.",
+			Flag = "Combat/Grenades/Tolerance",
+		})
+	end
+
+	--@ selection
+	do
+		local Section = RageTab:Section({ Name = "Selection", Icon = "search", Side = 2 })
+
+		Section:Segmented({
+			Name = "Hit Part",
+			Options = { "Head", "Torso", "Legs", "Auto" },
+			Default = "Auto",
+			Tooltip = "Auto takes the head, then the body, then limbs, whichever can be hit.",
+			Flag = "Combat/Rage/Part",
+		})
+
+		Section:Dropdown({
+			Name = "Priority",
+			Options = { "Nearest", "Crosshair", "Threat", "Most Hurt", "Retaliate" },
+			Default = "Nearest",
+			Multi = false,
+			Tooltip = "Nearest to you or to where you look. Threat: who aims at you, then who holds a gun. Most Hurt: who you have damaged most. Retaliate: who shot at you last.",
+			Flag = "Combat/Rage/Priority",
+		})
+
+		Section:Slider({ Name = "Field Of View", Min = 10, Max = 360, Default = 360, Suffix = "°", Tooltip = "Only targets inside this angle of where you look. 360 is everyone around you.", Flag = "Combat/Rage/FOV" })
 	end
 
 	--@ silent aim
 	do
-		local Section = Tab:Section({ Name = "Silent Aim", Icon = "target", Side = 1 })
+		local Section = LegitTab:Section({ Name = "Silent Aim", Icon = "target", Side = 1 })
 
 		local Enabled = Section:Toggle({
 			Name = "Enabled",
@@ -92,28 +385,22 @@ return function(self)
 			Keybind = Enum.UserInputType.MouseButton2,
 			KeybindMode = "Hold",
 			KeybindName = "Silent Aim",
-			Description = "Redirects your shots to the selected target while held.",
+			Tooltip = "Redirects your shots to the selected target while held.",
 			Flag = "Combat/Silent/Enabled",
 		})
 
 		local Settings = Enabled:Settings()
-		Settings:Segmented({
+		Settings:Dropdown({
 			Name = "Hit Part",
-			Options = { "Head", "Torso", "Closest" },
+			Options = { "Head", "Torso", "Legs", "Closest", "Mixed" },
 			Default = "Head",
-			Tooltip = "Which part of the target shots go to.",
+			Multi = false,
+			Tooltip = "Closest takes the part nearest your mouse. Mixed rolls head or torso for each shot.",
 			Flag = "Combat/Silent/Part",
 		})
+		Settings:Slider({ Name = "Head Chance", Min = 0, Max = 100, Default = 40, Suffix = "%", Tooltip = "How often a shot goes to the head.", Flag = "Combat/Silent/HeadChance", DependsOn = "Combat/Silent/Part", DependsValue = "Mixed" })
+		Settings:Toggle({ Name = "Stick To Target", Default = false, Tooltip = "Keeps the same target for as long as it passes the checks and stays in the circle.", Flag = "Combat/Silent/Sticky" })
 		Settings:Toggle({ Name = "Predict Movement", Default = true, Tooltip = "Leads moving targets.", Flag = "Combat/Silent/Prediction" })
-		Settings:Slider({
-			Name = "Prediction Strength",
-			Min = 0,
-			Max = 150,
-			Default = 100,
-			Suffix = "%",
-			Tooltip = "How much of the lead is used, for silent aim, the ragebot and camera aim. Lower it if you overshoot targets, raise it if you trail them.",
-			Flag = "Combat/Silent/Strength",
-		})
 		Settings:Toggle({ Name = "Bullet Drop", Default = true, Tooltip = "Aims above for gravity.", Flag = "Combat/Silent/Drop" })
 		Settings:Toggle({ Name = "Only While Aiming", Default = false, Tooltip = "Only while you aim or are scoped in.", Flag = "Combat/Shots/AimOnly" })
 		Settings:Slider({
@@ -131,7 +418,6 @@ return function(self)
 			Default = true,
 			Tooltip = "Only targets inside a circle around your mouse.",
 			Flag = "Combat/Silent/FOV/Enabled",
-			DependsOn = Enabled,
 		})
 		Fov:Settings():Toggle({
 			Name = "Show Circle",
@@ -149,7 +435,6 @@ return function(self)
 			Suffix = "px",
 			Tooltip = "Size of the circle on screen.",
 			Flag = "Combat/Silent/FOV/Radius",
-			DependsOn = Fov,
 		})
 
 		local Line = Section:Toggle({
@@ -157,9 +442,8 @@ return function(self)
 			Default = false,
 			Color = Color3.fromRGB(255, 255, 255),
 			ColorAlpha = 0,
-			Description = "Draws a line to the target while silent aim is held.",
+			Tooltip = "Draws a line to the target while silent aim is held.",
 			Flag = "Combat/Silent/Line/Visible",
-			DependsOn = Enabled,
 		})
 		Section:Segmented({
 			Name = "Line From",
@@ -167,13 +451,12 @@ return function(self)
 			Default = "Bottom",
 			Tooltip = "Where on screen the line starts.",
 			Flag = "Combat/Silent/Line/Origin",
-			DependsOn = Line,
 		})
 	end
 
 	--@ camera aim
 	do
-		local Section = Tab:Section({ Name = "Camera Aim", Icon = "robot", Side = 1, Collapsible = true })
+		local Section = LegitTab:Section({ Name = "Camera Aim", Icon = "robot", Side = 1 })
 
 		local Enabled = Section:Toggle({
 			Name = "Enabled",
@@ -181,7 +464,7 @@ return function(self)
 			Keybind = Enum.UserInputType.MouseButton2,
 			KeybindMode = "Hold",
 			KeybindName = "Camera Aim",
-			Description = "Turns your camera toward the selected target while held.",
+			Tooltip = "Turns your camera toward the selected target while held.",
 			Flag = "Combat/Aim/Enabled",
 		})
 		Section:Slider({
@@ -192,7 +475,6 @@ return function(self)
 			Suffix = "%",
 			Tooltip = "Higher turns slower and looks more natural, 1% snaps.",
 			Flag = "Combat/Aim/Smoothness",
-			DependsOn = Enabled,
 		})
 		Section:Slider({
 			Name = "FOV",
@@ -202,26 +484,24 @@ return function(self)
 			Suffix = "px",
 			Tooltip = "Only targets this close to your mouse are picked.",
 			Flag = "Combat/Aim/FOV",
-			DependsOn = Enabled,
 		})
 		Section:Toggle({
 			Name = "Sticky Target",
 			Default = false,
 			Tooltip = "Keeps one target until you let go or it is no longer valid.",
 			Flag = "Combat/Aim/Sticky",
-			DependsOn = Enabled,
 		})
 	end
 
 	--@ trigger bot
 	do
-		local Section = Tab:Section({ Name = "Trigger Bot", Icon = "bullet", Side = 1, Collapsible = true })
+		local Section = LegitTab:Section({ Name = "Trigger Bot", Icon = "bullet", Side = 2 })
 
 		local Enabled = Section:Toggle({
 			Name = "Enabled",
 			Default = false,
 			KeybindName = "Trigger Bot",
-			Description = "Fires when a target is under your crosshair.",
+			Tooltip = "Fires when a target is under your crosshair.",
 			Flag = "Combat/Trigger/Enabled",
 		})
 		Section:Slider({
@@ -232,26 +512,24 @@ return function(self)
 			Suffix = "ms",
 			Tooltip = "How long the target must stay under the crosshair first.",
 			Flag = "Combat/Trigger/Delay",
-			DependsOn = Enabled,
 		})
 		Section:Toggle({
 			Name = "Visible Only",
 			Default = true,
 			Tooltip = "Off: also fires when the target is behind a wall.",
 			Flag = "Combat/Trigger/Visible",
-			DependsOn = Enabled,
 		})
 	end
 
 	--@ autoshoot
 	do
-		local Section = Tab:Section({ Name = "Autoshoot", Icon = "bullet", Side = 1, Collapsible = true })
+		local Section = LegitTab:Section({ Name = "Auto Shoot", Icon = "bullet", Side = 2 })
 
 		local Enabled = Section:Toggle({
 			Name = "Enabled",
 			Default = false,
 			KeybindName = "Autoshoot",
-			Description = "Fires by itself whenever a target is inside the circle, even if your crosshair is off it.",
+			Tooltip = "Fires by itself whenever a target is inside the circle, even if your crosshair is off it.",
 			Flag = "Combat/Auto/Enabled",
 		})
 		Section:Slider({
@@ -262,7 +540,6 @@ return function(self)
 			Suffix = "ms",
 			Tooltip = "How long a target must stay in the circle before it fires.",
 			Flag = "Combat/Auto/Delay",
-			DependsOn = Enabled,
 		})
 		Section:Slider({
 			Name = "Circle Size",
@@ -270,40 +547,39 @@ return function(self)
 			Max = 600,
 			Default = 150,
 			Suffix = "px",
-			Tooltip = "Only targets this close to your mouse count. Range, checks and priority come from Selection.",
+			Tooltip = "Only targets this close to your mouse count. Range, checks and priority come from the Targets tab.",
 			Flag = "Combat/Auto/FOV",
-			DependsOn = Enabled,
 		})
 		Section:Toggle({
 			Name = "Needs Aim",
 			Default = true,
 			Tooltip = "Only fires while silent aim or camera aim is active (their keys held). Off: fires wherever you are looking.",
 			Flag = "Combat/Auto/NeedsAim",
-			DependsOn = Enabled,
 		})
 	end
 
-	--@ selection, shared by every aim feature
+	--@ selection
 	do
-		local Section = Tab:Section({ Name = "Selection", Icon = "search", Side = 2, Description = "Used by every aim and grenade feature" })
+		local Section = TargetsTab:Section({ Name = "Selection", Icon = "search", Side = 1 })
 
 		Section:Chips({
 			Name = "Checks",
-			Options = { "Visible Only", "Team Check", "Include Zombies" },
+			Options = { "Visible Only", "Team Check", "Include Zombies", "Armed Only", "Aiming At Me" },
 			Default = { "Visible Only", "Team Check" },
 			Multi = true,
 			Flag = "Combat/Selection/Checks",
-			Tooltip = "Visible Only skips targets behind walls, Team Check skips your squad, Include Zombies also targets zombies.",
+			Tooltip = "Visible Only skips targets behind walls, Team Check skips your squad, Include Zombies also targets zombies, Armed Only skips players without a gun out, Aiming At Me takes only players scoped in on you.",
 		})
 
 		local Priority = Section:Dropdown({
 			Name = "Priority",
-			Options = { "Hit Chance", "Near Crosshair", "Nearest" },
+			Options = { "Hit Chance", "Near Crosshair", "Nearest", "Threat", "Most Hurt", "Retaliate" },
 			Default = "Hit Chance",
 			Multi = false,
-			Tooltip = "Hit Chance mixes near crosshair and near you with a chance roll. Near Crosshair is closest to your mouse, Nearest is closest to you.",
+			Tooltip = "Hit Chance mixes near crosshair and near you with a chance roll. Near Crosshair is closest to your mouse, Nearest is closest to you. Threat: who aims at you, then who holds a gun. Most Hurt: who you have damaged most. Retaliate: who shot at you last.",
 			Flag = "Combat/Selection/Target",
 		})
+
 		Section:RangeSlider({
 			Name = "Hit Chance",
 			Min = 0,
@@ -315,6 +591,7 @@ return function(self)
 			DependsOn = Priority,
 			DependsValue = "Hit Chance",
 		})
+
 		Section:Slider({
 			Name = "Max Distance",
 			Min = 50,
@@ -324,8 +601,58 @@ return function(self)
 			Tooltip = "Targets further away are ignored.",
 			Flag = "Combat/Selection/Distance",
 		})
+		Section:Slider({
+			Name = "Prediction Strength",
+			Min = 0,
+			Max = 150,
+			Default = 100,
+			Suffix = "%",
+			Tooltip = "How far moving targets are led, by silent aim, the ragebot and camera aim alike. Lower it if you overshoot them, raise it if you trail them.",
+			Flag = "Combat/Silent/Strength",
+		})
+	end
 
-		Section:Paragraph({ Title = "Players", Text = "Whitelisted players are never targeted. Targets are picked first." })
+	--@ indicators
+	do
+		local Section = TargetsTab:Section({ Name = "Indicators", Icon = "layout", Side = 1 })
+
+		Section:Toggle({
+			Name = "Highlight Target",
+			Default = false,
+			Color = Color3.fromRGB(255, 80, 80),
+			Tooltip = "Outlines the selected target.",
+			Flag = "Combat/Aim/Highlight",
+		})
+		Section:Toggle({
+			Name = "Prediction Point",
+			Default = false,
+			Color = Color3.fromRGB(80, 200, 255),
+			Tooltip = "Marks where shots are aimed after prediction.",
+			Flag = "Combat/Aim/PredictionPoint",
+		})
+
+		Section:Toggle({
+			Name = "Target Card",
+			Default = false,
+			Tooltip = "A panel on the current target: distance, what they hold and wear. Drag it while the menu is open.",
+			Flag = "Combat/Card/Enabled",
+		})
+		-- made here, on the menu's own thread; Features/Combat/Aim.luau only fills it in
+		Base.TargetCard = Base.Window:Card({
+			Title = "Target",
+			Icon = "user",
+			Rows = 14,
+			Top = 0.45,
+			Empty = "No target",
+			Shown = function()
+				return Base.Flags["Combat/Card/Enabled"].Value == true
+			end,
+		})
+	end
+
+	--@ players
+	do
+		local Section = TargetsTab:Section({ Name = "Players", Icon = "user", Side = 2 })
 
 		local List
 		local function Keep()
@@ -336,6 +663,7 @@ return function(self)
 
 		List = Section:PlayerList({
 			Name = "Players",
+			Tooltip = "Whitelisted players are never targeted. Targets are picked first.",
 			Height = 5 * 30 + 4,
 			Actions = { "Whitelist", "Target" },
 			NoSave = true,
@@ -370,342 +698,5 @@ return function(self)
 		Base.OnCleanup(function()
 			Targeting.Marks = {}
 		end)
-	end
-
-	--@ hitbox expander
-	do
-		local Section = Tab:Section({ Name = "Hitbox Expander", Icon = "cube", Side = 1, Collapsible = true })
-
-		local Enabled = Section:Toggle({
-			Name = "Enabled",
-			Default = false,
-			Keybind = Enum.KeyCode.H,
-			KeybindName = "Hitbox Expander",
-			Color = Color3.fromRGB(255, 90, 90),
-			ColorAlpha = 0.6,
-			Description = "Makes enemy heads bigger so shots land more easily.",
-			Flag = "Combat/Hitbox/Enabled",
-		})
-
-		local Settings = Enabled:Settings()
-		Settings:Toggle({ Name = "Visualize", Default = true, Tooltip = "Shows the enlarged heads.", Flag = "Combat/Hitbox/Visualize" })
-		Settings:Segmented({
-			Name = "Material",
-			Options = { "Neon", "Glass", "Flat" },
-			Default = "Glass",
-			Tooltip = "How the shown heads look.",
-			Flag = "Combat/Hitbox/Material",
-			DependsOn = "Combat/Hitbox/Visualize",
-		})
-		Settings:Slider({
-			Name = "Update Every",
-			Min = 0,
-			Max = 1000,
-			Default = 100,
-			Suffix = "ms",
-			Tooltip = "Higher is lighter on FPS.",
-			Flag = "Combat/Hitbox/Rate",
-		})
-
-		Section:Slider({
-			Name = "Head Size",
-			Min = 0,
-			Max = 100,
-			Default = 0,
-			Suffix = "st",
-			Description = "Edge length of the enlarged head. Anything smaller than the real head leaves it alone.",
-			Flag = "Combat/Hitbox/Multiplier",
-			DependsOn = Enabled,
-		})
-		Section:Chips({
-			Name = "Apply To",
-			Options = { "Players", "Zombies", "Teammates" },
-			Default = { "Players" },
-			Multi = true,
-			Flag = "Combat/Hitbox/Targets",
-			DependsOn = Enabled,
-			Tooltip = "Whose heads are enlarged.",
-		})
-		Section:Slider({
-			Name = "Range",
-			Min = 50,
-			Max = 2000,
-			Default = 500,
-			Suffix = "st",
-			Tooltip = "Only heads this close are enlarged.",
-			Flag = "Combat/Hitbox/Range",
-			DependsOn = Enabled,
-		})
-	end
-
-	--@ indicators
-	do
-		local Section = Tab:Section({ Name = "Indicators", Icon = "layout", Side = 2, Collapsible = true })
-
-		Section:Toggle({
-			Name = "Highlight Target",
-			Default = false,
-			Color = Color3.fromRGB(255, 80, 80),
-			Description = "Outlines the selected target.",
-			Flag = "Combat/Aim/Highlight",
-		})
-		Section:Toggle({
-			Name = "Prediction Point",
-			Default = false,
-			Color = Color3.fromRGB(80, 200, 255),
-			Description = "Marks where shots are aimed after prediction.",
-			Flag = "Combat/Aim/PredictionPoint",
-		})
-
-		Section:Toggle({
-			Name = "Target Card",
-			Default = false,
-			Description = "A panel on the current target: distance, what they hold and wear. Drag it while the menu is open.",
-			Flag = "Combat/Card/Enabled",
-		})
-		-- made here, on the menu's own thread; Features/Combat/Aim.luau only fills it in
-		Base.TargetCard = Base.Window:Card({
-			Title = "Target",
-			Icon = "user",
-			Rows = 14,
-			Top = 0.45,
-			Empty = "No target",
-			Shown = function()
-				return Base.Flags["Combat/Card/Enabled"].Value == true
-			end,
-		})
-	end
-
-	local Effects = Base.Window:Tab({
-		Name = "Hit Effects",
-		Icon = "bullet",
-	})
-
-	--@ tracers
-	do
-		local Section = Effects:Section({ Name = "Bullet Tracers", Icon = "bullet", Side = 1 })
-
-		local Enabled = Section:Toggle({
-			Name = "Enabled",
-			Default = false,
-			Color = Color3.fromRGB(255, 255, 255),
-			KeybindName = "Bullet Tracers",
-			Description = "A beam from your gun to where each bullet lands.",
-			Flag = "Combat/Tracers/Enabled",
-		})
-
-		local Settings = Enabled:Settings()
-		Settings:Segmented({ Name = "Origin", Options = { "Gun", "Camera" }, Default = "Gun", Tooltip = "Where the tracer starts.", Flag = "Combat/Tracers/Origin" })
-		Settings:Toggle({ Name = "Hit Only", Default = false, Tooltip = "Only shots that hit someone.", Flag = "Combat/Tracers/HitOnly" })
-		Settings:Toggle({ Name = "Hit Color", Default = false, Color = Color3.fromRGB(255, 70, 70), Tooltip = "Hits use this color instead.", Flag = "Combat/Tracers/HitColor" })
-
-		local Style = Section:Dropdown({
-			Name = "Style",
-			Options = {
-				"Plasma", "DNA", "Chain", "Arrow Stream", "Hearts", "Stars", "Skulls", "Frost", "Matrix", "Equalizer",
-				"Flame", "Galaxy",
-				"Solid", "Beam", "Laser", "Neon", "Rainbow", "Pulse", "Lightning", "Glitch", "Dashed", "Dotted", "Comet",
-				"Helix", "Double Helix", "Wave", "Zigzag", "Arc", "Rings", "Chevrons", "Ladder", "Twin",
-			},
-			Default = "Beam",
-			Multi = false,
-			MaxRows = 10,
-			Tooltip = "How the tracer looks. Plasma through Galaxy are pictures that scroll toward the target (Flame and Galaxy keep their own colors). Beam, Laser, Neon, Rainbow and Pulse are glowing beams; Lightning and Glitch crackle; Helix, Wave, Zigzag and Arc bend around the line; Dashed, Dotted, Rings and Chevrons march along it; Comet flies; Ladder and Twin are plain shapes.",
-			Flag = "Combat/Tracers/Style",
-			DependsOn = Enabled,
-		})
-		-- these hang off another option, and also go while tracers are off
-		local function WithTracers(Option, Wanted)
-			return function()
-				if Enabled.Value ~= true then
-					return false
-				elseif Wanted then
-					return table.find(Wanted, Option.Value) ~= nil
-				end
-				return Option.Value == true
-			end
-		end
-
-		Section:Toggle({ Name = "Taper", Default = true, Tooltip = "The beam gets thinner toward the gun.", Flag = "Combat/Tracers/Taper", DependsOn = WithTracers(Style, { "Beam" }) })
-		Section:Slider({
-			Name = "Comet Speed",
-			Min = 50,
-			Max = 1500,
-			Default = 500,
-			Suffix = " st/s",
-			Tooltip = "How fast the comet flies.",
-			Flag = "Combat/Tracers/Speed",
-			DependsOn = WithTracers(Style, { "Comet" }),
-		})
-		Section:Slider({
-			Name = "Motion Speed",
-			Min = 50,
-			Max = 1500,
-			Default = 500,
-			Suffix = " st/s",
-			Tooltip = "How fast the pattern moves or spins.",
-			Flag = "Combat/Tracers/DashSpeed",
-			DependsOn = WithTracers(Style, { "Plasma", "DNA", "Chain", "Arrow Stream", "Hearts", "Stars", "Skulls", "Frost", "Matrix", "Equalizer", "Flame", "Galaxy", "Dashed", "Dotted", "Pulse", "Helix", "Double Helix", "Wave", "Rings", "Chevrons" }),
-		})
-		Section:Slider({ Name = "Thickness", Min = 1, Max = 5, Default = 2, Suffix = "px", Tooltip = "How thick the tracer is.", Flag = "Combat/Tracers/Thickness", DependsOn = Enabled })
-		Section:Slider({
-			Name = "Lifetime",
-			Min = 0.1,
-			Max = 5,
-			Default = 1.5,
-			Decimals = 1,
-			Suffix = "s",
-			Tooltip = "How long a tracer stays.",
-			Flag = "Combat/Tracers/Lifetime",
-			DependsOn = Enabled,
-		})
-		Section:Slider({
-			Name = "Fade",
-			Min = 0,
-			Max = 2,
-			Default = 0.5,
-			Decimals = 1,
-			Suffix = "s",
-			Tooltip = "How long it takes to fade out at the end.",
-			Flag = "Combat/Tracers/Fade",
-			DependsOn = Enabled,
-		})
-
-		local Impact = Section:Toggle({ Name = "Impact Marker", Default = false, Tooltip = "Marks the spot where the bullet landed.", Flag = "Combat/Tracers/Impact", DependsOn = Enabled })
-		Section:Slider({ Name = "Marker Size", Min = 2, Max = 20, Default = 6, Suffix = "px", Tooltip = "Size of the impact mark.", Flag = "Combat/Tracers/ImpactSize", DependsOn = WithTracers(Impact) })
-	end
-
-	--@ hit notifications
-	do
-		local Section = Effects:Section({ Name = "Hit Notifications", Icon = "check", Side = 2 })
-		Section:Toggle({
-			Name = "Hit Notifications",
-			Default = false,
-			Description = "Who you hit, the damage, their estimated health left and the distance.",
-			Flag = "Combat/Visuals/HitNotify",
-		})
-		Section:Toggle({
-			Name = "Rejected Shots",
-			Default = true,
-			Description = "Tells you when a hit on a player got no answer from the server, so you know it did not count.",
-			Flag = "Combat/Visuals/RejectNotify",
-		})
-		Section:Toggle({
-			Name = "Shot Log",
-			Default = false,
-			Description = "A panel of your last hits and rejected shots. Drag it while the menu is open.",
-			Flag = "Combat/Visuals/ShotLog",
-		})
-		-- made here, on the menu's own thread; Features/Combat/HitNotify.luau only adds to it
-		Base.ShotFeed = Base.Window:Feed({
-			Title = "Shot Log",
-			Icon = "target",
-			Empty = "No shots yet",
-			Shown = function()
-				return Base.Flags["Combat/Visuals/ShotLog"].Value == true
-			end,
-		})
-	end
-
-	--@ hit sounds
-	do
-		local Section = Effects:Section({ Name = "Hit Sounds", Icon = "target", Side = 2 })
-
-		local Enabled = Section:Toggle({
-			Name = "Enabled",
-			Default = false,
-			KeybindName = "Hit Sounds",
-			Description = "A sound whenever one of your bullets hits a player or a zombie.",
-			Flag = "Combat/HitSound/Enabled",
-		})
-		Section:Toggle({
-			Name = "Instant",
-			Default = true,
-			Description = "Plays the moment your bullet lands, as soon as the game's own hit sound would. Off waits for the server to confirm the hit, which is later by your ping, but a hit the server rejects stays silent.",
-			Flag = "Combat/HitSound/Instant",
-			DependsOn = Enabled,
-		})
-		Section:Toggle({
-			Name = "Replace Game Sound",
-			Default = true,
-			Description = "Silences the game's own hit sound so only yours plays.",
-			Flag = "Combat/HitSound/Replace",
-			DependsOn = Enabled,
-		})
-
-		local Names = { table.unpack(Game.HitSounds.Names) }
-		table.insert(Names, "Custom")
-
-		local Others = { "Same As Body", table.unpack(Names) }
-
-		Section:Dropdown({
-			Name = "Sound",
-			Options = Names,
-			Default = "Neverlose",
-			Multi = false,
-			MaxRows = 10,
-			Tooltip = "The sound for a normal hit. Custom plays the asset id below.",
-			Flag = "Combat/HitSound/Body",
-			DependsOn = Enabled,
-		})
-		Section:Dropdown({
-			Name = "Head Sound",
-			Options = Others,
-			Default = "Same As Body",
-			Multi = false,
-			MaxRows = 10,
-			Tooltip = "A different sound for headshots.",
-			Flag = "Combat/HitSound/Head",
-			DependsOn = Enabled,
-		})
-		Section:Dropdown({
-			Name = "Limb Sound",
-			Options = Others,
-			Default = "Same As Body",
-			Multi = false,
-			MaxRows = 10,
-			Tooltip = "A different sound for hits on arms and legs.",
-			Flag = "Combat/HitSound/Limb",
-			DependsOn = Enabled,
-		})
-		Section:Textbox({
-			Name = "Custom Asset",
-			Placeholder = "Roblox sound asset id",
-			Default = "",
-			Tooltip = "Used by every slot set to Custom.",
-			Flag = "Combat/HitSound/Custom",
-			DependsOn = Enabled,
-		})
-		Section:Slider({
-			Name = "Volume",
-			Min = 0.1,
-			Max = 5,
-			Default = 1,
-			Decimals = 1,
-			Tooltip = "How loud it is.",
-			Flag = "Combat/HitSound/Volume",
-			DependsOn = Enabled,
-		})
-		Section:Slider({
-			Name = "Pitch",
-			Min = 0.5,
-			Max = 2,
-			Default = 1,
-			Decimals = 2,
-			Suffix = "x",
-			Tooltip = "Speeds the sound up or slows it down.",
-			Flag = "Combat/HitSound/Pitch",
-			DependsOn = Enabled,
-		})
-		Section:Button({
-			Name = "Preview",
-			Tooltip = "Plays the body sound once.",
-			Callback = function()
-				if Game.HitSoundPreview then
-					Game.HitSoundPreview("Body")
-				end
-			end,
-			DependsOn = Enabled,
-		})
 	end
 end

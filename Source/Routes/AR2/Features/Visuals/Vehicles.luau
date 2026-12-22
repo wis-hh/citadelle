@@ -4,6 +4,7 @@ local CoreGui = game:GetService("CoreGui")
 local Base = require("@core/Base")
 local Tracker = require("@core/Tracker")
 local Esp = require("@core/Esp")
+local Targeting = require("@core/Targeting")
 local Game = require("@routes/AR2/Game")
 local States = Base.Flags
 
@@ -31,7 +32,7 @@ return function(self)
 	end
 
 	--// Names, from the vehicle's own Config module, the same way the game's mouse-over text gets them
-	local Names = setmetatable({}, { __mode = "k" })
+	local Names = {}
 
 	local function NameOf(Model)
 		local Name = Names[Model]
@@ -46,7 +47,7 @@ return function(self)
 	end
 
 	--// Highlights, one per vehicle in range
-	local Highlights = setmetatable({}, { __mode = "k" })
+	local Highlights = {}
 
 	local function ShowHighlight(Model, Color, Opacity)
 		local Highlight = Highlights[Model]
@@ -170,7 +171,30 @@ return function(self)
 	-- Model:GetBoundingBox walks every part of the model, and a vehicle has hundreds, so it was the most expensive thing
 	-- in the frame. The box is measured once a second and in between it is carried along by the primary part (the
 	-- shape of a vehicle does not change, its position does). One without a primary part is measured more often.
-	local Boxes = setmetatable({}, { __mode = "k" })
+	local Boxes = {}
+
+	-- a vehicle that is gone takes its highlight and what was kept about it
+	local SweptAt = 0
+
+	local function Sweep(Now)
+		if Now - SweptAt < 1 then
+			return
+		end
+		SweptAt = Now
+
+		local Folder = workspace:FindFirstChild("Vehicles")
+
+		for _, Kept in { Names, Highlights, Boxes } do
+			for Model, Value in Kept do
+				if Model.Parent ~= Folder then
+					if Kept == Highlights then
+						pcall(Value.Destroy, Value)
+					end
+					Kept[Model] = nil
+				end
+			end
+		end
+	end
 
 	local function BoxOf(Model, Now)
 		local Cached = Boxes[Model]
@@ -196,7 +220,7 @@ return function(self)
 		Cached.Size = Size
 		if Primary and Primary.Parent then
 			Cached.Offset = Primary.CFrame:ToObjectSpace(Frame)
-			Cached.Until = Now + 1
+			Cached.Until = Now + 1 + math.random()
 		else
 			Cached.Frame = Frame
 			Cached.Until = Now + 0.2
@@ -222,6 +246,7 @@ return function(self)
 
 	Tracker.Connection(RunService.RenderStepped:Connect(function()
 		Kit.Begin()
+		Sweep(os.clock())
 
 		if not States["Visuals/Vehicles/Enabled"].Value then
 			if not Hidden then
@@ -265,7 +290,10 @@ return function(self)
 		table.clear(Candidates)
 
 		for _, Model in Folder:GetChildren() do
-			if Model:IsA("Model") then
+			local Primary = Model:IsA("Model") and Model.PrimaryPart
+			local Far = Primary and (Primary.Position - Origin).Magnitude > MaxDistance + 100
+
+			if Model:IsA("Model") and Model ~= Targeting.Vehicle and not Far then
 				local Frame, Size = BoxOf(Model, Now)
 				local Distance = (Frame.Position - Origin).Magnitude
 

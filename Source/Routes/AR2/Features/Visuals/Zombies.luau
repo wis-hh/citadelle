@@ -191,7 +191,7 @@ return function(self)
 				local Adornment = Instance.new("BoxHandleAdornment")
 				Adornment.Adornee = Part
 				Adornment.ZIndex = 5
-				Adornment.AlwaysOnTop = true
+				Adornment.AlwaysOnTop = Settings.ChamsWalls
 				Adornment.Visible = false
 				Adornment.Parent = ChamsParent
 				Entry.Chams[Part] = Adornment
@@ -213,6 +213,13 @@ return function(self)
 		local Resize = Now >= State.NextSize
 		if Resize then
 			State.NextSize = Now + 0.25
+		end
+
+		if State.Walls ~= Settings.ChamsWalls then
+			State.Walls = Settings.ChamsWalls
+			for _, Adornment in Entry.Chams do
+				Adornment.AlwaysOnTop = Settings.ChamsWalls
+			end
 		end
 
 		local Recolor = State.Color ~= Color
@@ -472,6 +479,8 @@ return function(self)
 	end
 
 	--// One zombie
+	local DefaultLayout = { Name = "Top", Distance = "Bottom", Item = "Bottom", Flags = "Right" }
+
 	local function Draw(Entry, Settings)
 		local Relative = Inverse * Entry.Root.Position
 		if not MaybeVisible(Relative) then
@@ -498,31 +507,38 @@ return function(self)
 			DrawSkeleton(Entry, Settings.SkeletonColor, Settings.SkeletonOpacity * Fade)
 		end
 
+		-- the text goes on the sides picked in the preview on this tab, in the order the preview stacks it
+		local Layout = Settings.Layout
+		local Sides = { Top = {}, Bottom = {}, Left = {}, Right = {} }
+
+		local function Add(Key, Text, Color, Opacity, Size)
+			table.insert(Sides[Layout[Key] or DefaultLayout[Key]], { Text, Color, Opacity, Size or Kit.TextSize })
+		end
+
 		if Settings.Names then
-			Kit.Text(KnownName(Entry.Model), Vector2.new(Middle, Top - Kit.TextSize - 2), Unusual or Settings.NameColor, Settings.NameOpacity * Fade)
+			Add("Name", KnownName(Entry.Model), Unusual or Settings.NameColor, Settings.NameOpacity * Fade)
 		end
 
-		local Behavior = Settings.Chase and Behaviors[StateOf(Entry, "AgroState")]
-		if Behavior then
-			Kit.Flags({ Behavior }, Right + 4, Top - 2, Fade)
+		if Settings.Distance then
+			Add("Distance", string.format("%d studs", math.round(Entry.Distance)), Muted, Fade)
 		end
-
-		-- the lines under the box
-		local Lines = {}
 
 		if Settings.Type then
 			local Text = Entry.Type.Label
 			if StateOf(Entry, "Buried") == true then
 				Text ..= " (buried)"
 			end
-			table.insert(Lines, { Text, Unusual or White })
+			Add("Item", Text, Unusual or White, Fade)
 		end
 
-		if Settings.Distance then
-			table.insert(Lines, { string.format("%d studs", math.round(Entry.Distance)), Muted })
+		local Behavior = Settings.Chase and Behaviors[StateOf(Entry, "AgroState")]
+		if Behavior then
+			Add("Flags", Behavior[1], Behavior[2], Fade, math.max(Kit.TextSize - 3, 11))
 		end
 
-		Kit.Stack(Lines, Middle, Bottom + 2, Fade, false)
+		for Side, Lines in Sides do
+			Kit.Side(Side, Lines, Left, Top, Right, Bottom, 0)
+		end
 	end
 
 	--// Hordes
@@ -675,6 +691,8 @@ return function(self)
 		Settings.Type = States["Visuals/Zombies/Type"].Value
 		Settings.Chase = States["Visuals/Zombies/Chase"].Value
 		Settings.Distance = States["Visuals/Zombies/Distance"].Value
+		Settings.ChamsWalls = States["Visuals/Zombies/ChamsWalls"].Value
+		Settings.Layout = States["Visuals/Zombies/Layout"].Value
 
 
 		local Mine = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")

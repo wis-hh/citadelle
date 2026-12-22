@@ -4,19 +4,19 @@ local Game = require("@routes/AR2/Game")
 -- Everything here works only from the driver's seat: that is when the game gives you control of the vehicle's physics.
 return function(self)
 	local Tab = Base.Window:Tab({
-		Name = "Driving",
+		Name = "Vehicle",
 		Icon = "wrench",
 	})
 
 	--@ fly
 	do
-		local Section = Tab:Section({ Name = "Fly", Icon = "globe", Side = 1, Description = "Only from the driver's seat" })
+		local Section = Tab:Section({ Name = "Vehicle Fly", Icon = "globe", Side = 1 })
 
 		local Fly = Section:Toggle({
 			Name = "Vehicle Fly",
 			Default = false,
 			KeybindName = "Vehicle Fly",
-			Description = "W and S fly where you look, A and D sideways, Space up, Left Control down. The server may notice a flying vehicle.",
+			Tooltip = "W and S fly where you look, A and D sideways, Space up, Left Control down. The server may notice a flying vehicle.",
 			Warning = true,
 			Flag = "Misc/Vehicle/Fly/Enabled",
 		})
@@ -28,7 +28,6 @@ return function(self)
 			Suffix = " st/s",
 			Tooltip = "How fast the vehicle flies.",
 			Flag = "Misc/Vehicle/Fly/Speed",
-			DependsOn = Fly,
 		})
 		Section:Slider({
 			Name = "Ramp Time",
@@ -39,7 +38,6 @@ return function(self)
 			Suffix = " s",
 			Tooltip = "How long going from standing still to full speed takes, and the same to stop. Applies with Safe Flight off too. The server hurt the engine when the vehicle stopped dead from a very high speed, so a longer time is gentler.",
 			Flag = "Misc/Vehicle/Fly/Ramp",
-			DependsOn = Fly,
 		})
 
 		local Limit = Section:Toggle({
@@ -47,7 +45,6 @@ return function(self)
 			Default = true,
 			Tooltip = "Keeps the vehicle from rising more than this far above the ground, and brings it back down if it is higher. In case the server cannot take a vehicle that high.",
 			Flag = "Misc/Vehicle/Fly/Limit",
-			DependsOn = Fly,
 		})
 		Section:Slider({
 			Name = "Max Height",
@@ -57,29 +54,24 @@ return function(self)
 			Suffix = " st",
 			Tooltip = "How far above the ground the vehicle may go.",
 			Flag = "Misc/Vehicle/Fly/Height",
-			DependsOn = Limit,
 		})
 		Section:Toggle({
 			Name = "Lower On Damage",
 			Default = true,
 			Tooltip = "When the vehicle is hurt while flying, lowers Max Height by a third (down to 5), at most every few seconds, and brings it down to that height. Keeps lowering until the hits stop.",
 			Flag = "Misc/Vehicle/Fly/LowerOnHit",
-			DependsOn = Limit,
 		})
 		Section:Toggle({
 			Name = "Safe Flight",
 			Default = false,
 			Tooltip = "Stops in front of walls and the ground instead of hitting them, turns gently and lands softly when you turn fly off. Hard impacts and sudden stops are what wreck a vehicle.",
 			Flag = "Misc/Vehicle/Fly/Safe",
-			DependsOn = Fly,
 		})
 		Section:Toggle({
 			Name = "Suppress Vehicle Step",
 			Default = false,
-			Description = "Stops the game's own driving step while you fly.",
-			Tooltip = "The game moves the wheels, steers and adds drag to your vehicle every frame. Off for the length of the flight, the wheels stand still and nothing drags on it. It is switched back on when you land or leave the seat.",
+			Tooltip = "Stops the game's own driving step while you fly. The game moves the wheels, steers and adds drag to your vehicle every frame. Off for the length of the flight, the wheels stand still and nothing drags on it. It is switched back on when you land or leave the seat.",
 			Flag = "Misc/Vehicle/Fly/NoStep",
-			DependsOn = Fly,
 		})
 	end
 
@@ -94,7 +86,7 @@ return function(self)
 			Default = 1,
 			Decimals = 1,
 			Suffix = "x",
-			Description = "Multiplies the top speed, forwards and in reverse. The server may notice speeds the vehicle cannot reach.",
+			Tooltip = "Multiplies the top speed, forwards and in reverse. The server may notice speeds the vehicle cannot reach.",
 			Warning = true,
 			Flag = "Misc/Vehicle/Speed",
 		})
@@ -138,26 +130,26 @@ return function(self)
 
 	--@ utility
 	do
-		local Section = Tab:Section({ Name = "Utility", Icon = "reset", Side = 1 })
+		local Section = Tab:Section({ Name = "Driving Aids", Icon = "reset", Side = 2 })
 
 		Section:Toggle({
 			Name = "Keep Upright",
 			Default = false,
-			Description = "Turns the vehicle back onto its wheels when it tips over.",
+			Tooltip = "Turns the vehicle back onto its wheels when it tips over.",
 			Warning = true,
 			Flag = "Misc/Vehicle/Upright",
 		})
 		Section:Toggle({
 			Name = "Always Drivable",
 			Default = false,
-			Description = "Keeps the throttle working when the server says the vehicle can't drive, most likely no fuel or a broken engine. The server may notice.",
+			Tooltip = "Keeps the throttle working when the server says the vehicle can't drive, most likely no fuel or a broken engine. The server may notice.",
 			Warning = true,
 			Flag = "Misc/Vehicle/AlwaysDrivable",
 		})
 		Section:Toggle({
 			Name = "Ignore Tire Damage",
 			Default = false,
-			Description = "Damaged wheels drive at full speed. Only the slowdown your own game applies is removed.",
+			Tooltip = "Damaged wheels drive at full speed. Only the slowdown your own game applies is removed.",
 			Warning = true,
 			Flag = "Misc/Vehicle/NoTireDamage",
 		})

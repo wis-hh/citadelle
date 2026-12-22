@@ -79,8 +79,19 @@ return function(self)
 	end
 
 	-- The game's own hit sound is a clone of a sound under ReplicatedStorage.Assets.Sounds.Impact, made by Resources:Get
-	-- in the middle of impactEffects and played by that function right after (Bullets.lua), so it is muted on the way
-	-- out of Get: the clone is the game's to play, only its volume is taken.
+	-- in the middle of impactEffects (Bullets.lua), for your bullets and everyone else's alike. Yours is told apart by
+	-- LocalHit, which fires right after: what was made just then is muted. The clone is the game's to play.
+	local Made = {} -- { Sound, os.clock() }
+
+	local function MuteOwn()
+		for _, Entry in Made do
+			if os.clock() - Entry[2] < 0.05 then
+				Entry[1].Volume = 0
+			end
+		end
+		table.clear(Made)
+	end
+
 	do
 		local Resources = Game.Libraries.Resources
 		local Get
@@ -94,7 +105,10 @@ return function(self)
 				and States["Combat/HitSound/Enabled"] and States["Combat/HitSound/Enabled"].Value
 				and States["Combat/HitSound/Replace"] and States["Combat/HitSound/Replace"].Value
 			then
-				Result.Volume = 0
+				if #Made >= 24 then
+					table.remove(Made, 1)
+				end
+				table.insert(Made, { Result, os.clock() })
 			end
 
 			return Result
@@ -114,6 +128,7 @@ return function(self)
 
 	Tracker.Connection(Game.Libraries.Bullets.LocalHit:Connect(function(Part, _, _, Landing)
 		local Raycasting = Game.Libraries.Raycasting
+		MuteOwn()
 
 		if typeof(Part) ~= "Instance" or not Part:IsA("BasePart") then
 			return
@@ -196,6 +211,15 @@ return function(self)
 				if Distance < Best then
 					Closest, Best = Player, Distance
 				end
+			end
+		end
+
+		-- a zombie nearer to it than any player is what was hit
+		local Zombies = Closest and workspace:FindFirstChild("Zombies")
+		for _, Model in if Zombies then Zombies:GetChildren() else {} do
+			local Root = Model:FindFirstChild("HumanoidRootPart")
+			if Root and (Root.Position - Position).Magnitude < Best then
+				return nil
 			end
 		end
 

@@ -539,7 +539,7 @@ return function(self)
 		local Goal = if States["World/Zoom/Enabled"].Value and not Game.SpectateTarget then States["World/Zoom/Amount"].Value else 1
 		Factor += (Goal - Factor) * (1 - math.exp(-14 * Delta))
 
-		if math.abs(Goal - Factor) < 0.005 then
+		if States["World/Zoom/Transition"].Value == "Instant" or math.abs(Goal - Factor) < 0.005 then
 			Factor = Goal
 		end
 

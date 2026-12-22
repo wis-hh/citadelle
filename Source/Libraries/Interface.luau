@@ -622,7 +622,9 @@ local function animatedInput(parent, o)
 	local function meter(text)
 		local m = meters[text]
 		if not m then
-			m = new("TextLabel", { Text = text, TextSize = size, TextTransparency = 1, Position = Offset(0, rowH + 40), Size = Offset(10, rowH) }, clip)
+			m = new("TextLabel", { TextSize = size, TextTransparency = 1, Position = Offset(0, rowH + 40), Size = Offset(10, rowH) }, clip)
+			-- as is: the drawn letters are not put through the casing either
+			m.Text = text
 			meters[text] = m
 			meterWidths[m] = m.TextBounds.X
 			m:GetPropertyChangedSignal("TextBounds"):Connect(function()
@@ -1623,7 +1625,7 @@ local function attachColor(section, item, options)
 		color.Value = value
 		if alpha ~= nil then color.Alpha = alpha end
 		swatch.BackgroundColor3 = value
-		if win.Picker.Target == color and not win.Picker.Dragging then win.Picker.Sync() end
+		if win.Picker.Target == color and win.ActivePopup == win.Picker and not win.Picker.Dragging then win.Picker.Sync() end
 		if not silent then changed(color, value, color.Alpha) end
 	end
 	swatch.MouseButton1Click:Connect(function() win:OpenPicker(swatch, color) end)
@@ -2090,18 +2092,20 @@ function Section:RangeSlider(options)
 		place(fill, "Size", Dim2(0, high - low, 1, 0), animated, "Follow")
 	end
 
+	local function snapped(value)
+		local step = 10 ^ -decimals
+		return math.clamp(floor(value / step + 0.5) * step, minimum, maximum)
+	end
+
 	function range:Set(value, silent, animated)
-		range.Value = { math.min(value[1], value[2]), math.max(value[1], value[2]) }
+		local first, second = snapped(value[1]), snapped(value[2])
+		range.Value = { math.min(first, second), math.max(first, second) }
 		setText(lowText, formatNumber(range.Value[1], decimals) .. suffix)
 		setText(highText, formatNumber(range.Value[2], decimals) .. suffix)
 		render(animated ~= false)
 		if not silent then changed(range, range.Value) end
 	end
 
-	local function snapped(value)
-		local step = 10 ^ -decimals
-		return math.clamp(floor(value / step + 0.5) * step, minimum, maximum)
-	end
 
 	makeEditable(lowChip, lowText, function() return formatNumber(range.Value[1], decimals) end, function(number)
 		range:Set({ math.min(snapped(number), range.Value[2]), range.Value[2] })
@@ -3767,7 +3771,12 @@ local function setItemShown(item, shown, animated, skipLayout)
 	else
 		item.Frame.Visible = false
 	end
-	item.Section.Window:CloseFloating(true)
+	local win = item.Section.Window
+	if shown then
+		win:ClosePopup()
+	else
+		win:CloseFloating(true)
+	end
 	if not skipLayout then item.Section:Layout(animated) end
 end
 
@@ -4219,7 +4228,8 @@ end
 
 -- A camera in front of the rig, turned a little to the side, that draws the body this many pixels tall with its
 -- middle at this height in a view this big. Gives back the camera's CFrame and where everything lands on screen.
-function PreviewRig.Frame(rig, width, height, tall, middle, fov)
+-- yaw and pitch (degrees) turn the camera further round and up or down about the body's middle, zoom brings it closer.
+function PreviewRig.Frame(rig, width, height, tall, middle, fov, yaw, pitch, zoom)
 	local bottom, top = math.huge, -math.huge
 	local function corners(limb, visit)
 		local half = limb.Size / 2
@@ -4238,12 +4248,13 @@ function PreviewRig.Frame(rig, width, height, tall, middle, fov)
 	end
 
 	local focal = (height / 2) / math.tan(math.rad(fov / 2))
-	local distance = focal * (top - bottom) / tall
-	local turn = math.rad(15)
-	local out = Vector3.new(math.sin(turn), 0, -math.cos(turn))
-	local eye = Vector3.new(0, (top + bottom) / 2 + (middle - height / 2) * distance / focal, 0) + out * distance
-	-- looking back along out: half a turn from the default, less the little to the side
-	local camera = CFrame.new(eye) * CFrame.Angles(0, math.pi - turn, 0)
+	local distance = focal * (top - bottom) / tall / (zoom or 1)
+	local turn = math.rad(15 + (yaw or 0))
+	-- looking back at the front: half a turn from the default, less the turn to the side, then tipped up or down
+	local facing = CFrame.Angles(0, math.pi - turn, 0) * CFrame.Angles(math.rad(pitch or 0), 0, 0)
+	-- the eye is as far back as that says, and raised or lowered in its own view to keep the body's middle in place
+	local eye = CFrame.new(0, (top + bottom) / 2, 0) * facing * Vector3.new(0, (middle - height / 2) * distance / focal, distance)
+	local camera = CFrame.new(eye) * facing
 
 	local function screen(point)
 		local seen = camera:PointToObjectSpace(point)
@@ -4280,6 +4291,7 @@ end
 
 -- A live picture of a player ESP box: what is switched on, in its colors, and where each part sits around the box.
 -- The text and the health bar are dragged to another side of the box, and a click on a colored line opens its color.
+-- Dragging anywhere else turns the body and the wheel over it zooms; Set(nil) puts the view back with the layout.
 --   options: Parts = { Enabled, Box, BoxStyle, BoxFill, Name, Info, Skeleton, HeadDot, Look, Snapline, Arrow, Flags,
 --            Warning, Visible, SquadColor, Font, TextSize, Outline } (the elements that hold those settings)
 --   The value is the layout, { Name = "Top", Health = "Left", ... }, saved under the element's flag.
@@ -4293,7 +4305,7 @@ function Section:EspPreview(options)
 
 	local defaults = { Name = "Top", Distance = "Bottom", Item = "Bottom", Health = "Left", Flags = "Right" }
 	local sides = { Top = true, Bottom = true, Left = true, Right = true }
-	local object = { Item = item, Value = table.clone(defaults), Callback = options.Callback, As = "Enemy" }
+	local object = { Item = item, Value = table.clone(defaults), Callback = options.Callback, As = "Enemy", Yaw = 0, Pitch = 0, Zoom = 1 }
 
 	local canvas = new("Frame", {
 		Bg = "Background", Position = Offset(1, 1), Size = Dim2(1, -2, 1, -2), Radius = Metrics.CardRadius,
@@ -4301,6 +4313,7 @@ function Section:EspPreview(options)
 	}, item.Frame)
 	local hit = new("TextButton", { Size = Dim2(1, 0, 1, 0) }, canvas)
 	local note = label(canvas, { Fg = "InactiveText", Text = "ESP is off", TextSize = 11, X = 8, Y = 4, RowH = 14, W = 120 })
+	label(canvas, { Fg = "InactiveText", Text = "Drag to turn, scroll to zoom", TextSize = 10, X = 8, Y = height - 20, RowH = 14, W = 180, ZIndex = 9 })
 
 	local function plain(class, z)
 		local inst = Instance.new(class)
@@ -4368,7 +4381,9 @@ function Section:EspPreview(options)
 
 	-- copies your character again when it has changed
 	local function refreshRig()
-		local character = Players.LocalPlayer.Character
+		-- Subject = function() returns the model to copy instead of your own character, the dummy when it gives none
+		local character
+		if options.Subject then character = options.Subject() else character = Players.LocalPlayer.Character end
 		local now = PreviewRig.Mark(character)
 		if rig and rig.Character == character and now == mark then return end
 		mark = now
@@ -4426,7 +4441,7 @@ function Section:EspPreview(options)
 		width = trackWidth(win, item)
 		if not shape or shapeWidth ~= width then
 			local view
-			view, shape = PreviewRig.Frame(rig, width, height - 2, tall, middle, fov)
+			view, shape = PreviewRig.Frame(rig, width, height - 2, tall, middle, fov, object.Yaw, object.Pitch, object.Zoom)
 			camera.CFrame = view
 			viewport.Size = Offset(width, height - 2)
 			shapeWidth = width
@@ -4572,18 +4587,22 @@ function Section:EspPreview(options)
 			end
 		end
 
+		-- Words = { Name, Item, Flags } shows these in place of the example player's
+		local say = options.Words or {}
 		local words = {
-			Name = { on(parts.Name), "PlayerName", on(parts.Name) and colorOf(parts.Name, true) or nil, size },
+			Name = { on(parts.Name), say.Name or "PlayerName", on(parts.Name) and colorOf(parts.Name, true) or nil, size },
 			Distance = { info.Distance == true, "128 studs", Color3.new(1, 1, 1), size },
 			Item = {
 				info["Held Item"] == true or info.Attachments == true,
-				info.Attachments and "M4A1 [ACOG]" or "M4A1", Color3.fromRGB(210, 210, 210), size,
+				say.Item or (info.Attachments and "M4A1 [ACOG]" or "M4A1"), Color3.fromRGB(210, 210, 210), size,
 			},
 			Flags = { on(parts.Flags) or aiming, "", Color3.new(1, 1, 1), size - 2 },
 		}
 		local flagLines = {}
 		if aiming then table.insert(flagLines, "AIMING") end
-		if on(parts.Flags) then
+		if on(parts.Flags) and say.Flags then
+			table.insert(flagLines, say.Flags)
+		elseif on(parts.Flags) then
 			table.insert(flagLines, "AIM")
 			table.insert(flagLines, "CROUCH")
 			table.insert(flagLines, "LIGHT")
@@ -4640,8 +4659,18 @@ function Section:EspPreview(options)
 			end
 		end
 		object.Value = layout
+		if value == nil then
+			object:SetView(0, 0, 1)
+		end
 		dirty = true
 		if not silent then changed(object, layout) end
+	end
+
+	-- where the body is looked at from: degrees round, degrees up or down, and how close
+	function object:SetView(yaw, pitch, zoom)
+		object.Yaw, object.Pitch, object.Zoom = yaw % 360, math.clamp(pitch, -60, 60), math.clamp(zoom, 0.5, 3)
+		shape = nil
+		dirty = true
 	end
 
 	function object:SetAs(mode)
@@ -4666,9 +4695,31 @@ function Section:EspPreview(options)
 		if which and which.Color then win:OpenPicker(canvas, which.Color) end
 	end
 
-	hit.MouseButton1Click:Connect(function()
-		local point = mousePos() - canvas.AbsolutePosition
-		openColor(partAt(point.X, point.Y))
+	-- a press that moves turns the body, one that does not is a click on whatever line is there
+	hit.InputBegan:Connect(function(input)
+		if not isClick(input) then return end
+		local start, moved = mousePos(), false
+		local yaw, pitch = object.Yaw, object.Pitch
+		beginDrag(function(point)
+			moved = moved or (point - start).Magnitude > 4
+			if moved then
+				object:SetView(yaw + (point.X - start.X) * 0.8, pitch - (point.Y - start.Y) * 0.5, object.Zoom)
+			end
+		end, function()
+			if not moved then
+				local point = start - canvas.AbsolutePosition
+				openColor(partAt(point.X, point.Y))
+			end
+		end)
+	end)
+
+	-- the wheel over the picture zooms it instead of scrolling the page
+	win.WheelTargets = win.WheelTargets or {}
+	table.insert(win.WheelTargets, function(point, direction)
+		if not item.Visible or self.Collapsed == true or self.Tab ~= win.CurrentTab then return false end
+		if not inside(canvas, point) or not inside(self.Column.Scroll, point) then return false end
+		object:SetView(object.Yaw, object.Pitch, object.Zoom * (if direction > 0 then 1.15 else 1 / 1.15))
+		return true
 	end)
 
 	for key, inst in texts do
@@ -5522,6 +5573,11 @@ end
 -- take it away from the others, or leave things as they were.
 function Window:_Bind(Object, Key)
 	local Own = Object.MirrorOf or Object
+	-- the key that opens the menu has to stay a key: cleared, or on a mouse button, the menu could not be closed
+	if Own.KeepsKey and not (Key and Key.EnumType == Enum.KeyCode) then
+		Object.Refresh()
+		return
+	end
 	local Others, Names, KeepsMenu = {}, {}, false
 	if Key and Key ~= Object.Key then
 		-- the menu key counts whether or not a settings page with its own keybind was built
@@ -5802,7 +5858,8 @@ function Window:_buildKeybindMenu()
 		if menu.Target then menu.Target.Mode = "Hold"; menu.Paint(true); changed(menu.Target, menu.Target.Key, menu.Target.Mode) end
 	end)
 	reset.MouseButton1Click:Connect(function()
-		if menu.Target then menu.Target:Set(nil) end
+		local target = menu.Target
+		if target and not (target.MirrorOf or target).KeepsKey then target:Set(nil) end
 		self:ClosePopup()
 	end)
 	self.KeybindMenu = menu
@@ -6389,7 +6446,7 @@ local function decodeInto(object, value)
 			object:Set(Color3.fromHex(value.Color), value.Alpha)
 		elseif object.Chip then
 			-- a config cannot leave the menu without a key to open it
-			if object.KeepsKey and not value.Key then return end
+			if object.KeepsKey and not (value.Key and not string.find(value.Key, "MouseButton", 1, true)) then return end
 			object.Mode = value.Mode or object.Mode
 			local key = nil
 			if value.Key then
@@ -6774,6 +6831,7 @@ local function readCode(flags, text)
 
 	local names = shortNames(flags)
 	local values = {}
+	local named = on ~= "" or off ~= "" or next(rest) ~= nil
 	for short in string.gmatch(on, "....") do
 		if names[short] then values[names[short]] = true end
 	end
@@ -6791,6 +6849,8 @@ local function readCode(flags, text)
 			if ok then values[names[key]] = unpacked end
 		end
 	end
+	-- an empty code means "all at default"; one full of names none of which are known here is not for this menu
+	if named and next(values) == nil then return nil end
 	return values
 end
 
@@ -7144,7 +7204,7 @@ function Window:_elementMenuAt(point)
 	local found, area = nil, math.huge
 	for item, object in self.MenuOwners do
 		local frame = item.Frame
-		if item.Visible and frame.Parent and inside(frame, point) and isShown(frame) then
+		if item.Visible and not item.Locked and frame.Parent and inside(frame, point) and isShown(frame) then
 			local usable
 			if inPanel then
 				usable = frame:IsDescendantOf(panel.Frame)
@@ -7593,6 +7653,7 @@ function Window:BuildSettings(tab)
 	profiles:Button({ Name = "Create", Callback = function()
 		local name = nameBox.Instance.Text
 		if name == "" then self:Notify({ Text = "Enter a config name first." }); return end
+		if table.find(self:ListConfigs(), name) then self:Notify(('"%s" exists, use Overwrite.'):format(name)); return end
 		self:SaveConfig(name)
 		refreshList()
 		self:Notify(('Created "%s".'):format(name))
@@ -7605,6 +7666,7 @@ function Window:BuildSettings(tab)
 			self:DeleteConfig(selected)
 			self:Notify(('Deleted "%s".'):format(selected))
 			selected = nil
+			listbox:Set(nil, true)
 			refreshList()
 		end
 	end })
@@ -8270,7 +8332,9 @@ function Blossom.new(options)
 			if input.KeyCode == Enum.KeyCode.Escape then
 				dialog.Dismiss()
 				return
-			elseif input.KeyCode == Enum.KeyCode.Return or input.KeyCode == Enum.KeyCode.KeypadEnter then
+			elseif (input.KeyCode == Enum.KeyCode.Return or input.KeyCode == Enum.KeyCode.KeypadEnter)
+				and not processed and not UserInputService:GetFocusedTextBox()
+			then
 				dialog.Accept()
 				return
 			end
@@ -8312,6 +8376,10 @@ function Blossom.new(options)
 			end
 			return
 		end
+		if input.KeyCode == Enum.KeyCode.Escape and win.OpenDropdown then
+			win.OpenDropdown:Toggle(false)
+			return
+		end
 		if input.KeyCode == Enum.KeyCode.Escape and win.ShownPanel then
 			win:CloseSettings()
 			return
@@ -8345,6 +8413,8 @@ function Blossom.new(options)
 		for _, target in win.WheelTargets or {} do
 			if target(point, input.Position.Z) then return end
 		end
+		local panel, popup = win.ShownPanel, win.ActivePopup
+		if win.ActiveDialog or (panel and inside(panel.Frame, point)) or (popup and inside(popup.Frame, point)) then return end
 		for _, column in win.CurrentTab.Columns do
 			if inside(column.Scroll, point) then
 				column:ScrollTo(column.Target - input.Position.Z * 60)
@@ -8407,7 +8477,7 @@ function Blossom.new(options)
 		if sections then
 			for section in sections do section:Layout(true) end
 		end
-		if shown and win.Lockers then
+		if win.Lockers then
 			for _, entry in win.Lockers do
 				local locked = entry:Evaluate()
 				if locked ~= entry.Item.LockCond then

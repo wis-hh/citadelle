@@ -247,6 +247,44 @@ return function(self)
 		return Time
 	end
 
+	--// Hitbox Expander: a hit on the enlarged box is moved onto the real head before the server is told. Done when the
+	-- bullet lands, while the head is still as it was, or a few studs on when it moved in the frame since.
+	local function ClampToRealHead(Arguments)
+		if type(Arguments) ~= "table" or not Game.HitboxRealSizes then
+			return
+		end
+
+		local Impact, Position = Arguments.RelativeImpact, Arguments.Position
+		if typeof(Impact) ~= "Vector3" or typeof(Position) ~= "Vector3" then
+			return
+		end
+
+		for Head, Real in Game.HitboxRealSizes do
+			local Local = Head.CFrame:PointToObjectSpace(Position)
+			local Half = Head.Size / 2
+
+			if (Local - Impact).Magnitude < 0.05 and math.abs(Local.X) <= Half.X + 3
+				and math.abs(Local.Y) <= Half.Y + 3 and math.abs(Local.Z) <= Half.Z + 3
+			then
+				local Inner = Real / 2 * 0.9
+				local Clamped = Vector3.new(
+					math.clamp(Impact.X, -Inner.X, Inner.X),
+					math.clamp(Impact.Y, -Inner.Y, Inner.Y),
+					math.clamp(Impact.Z, -Inner.Z, Inner.Z)
+				)
+
+				Arguments.RelativeImpact = Clamped
+				Arguments.Position = Head.CFrame:PointToWorldSpace(Clamped)
+
+				local Origin, Direction = Arguments.RelativeOrigin, Arguments.RelativeDirection
+				if typeof(Origin) == "Vector3" and typeof(Direction) == "Vector3" and (Clamped - Origin).Magnitude > 0 then
+					Arguments.RelativeDirection = (Clamped - Origin).Unit * Direction.Magnitude
+				end
+				return
+			end
+		end
+	end
+
 	do
 		local CastIndex = Hooks.FetchUpvalue(Bullets.Fire, "castLocalBullet") or 6
 		local CastLocalBullet = debug.getupvalue(Bullets.Fire, CastIndex)
@@ -309,6 +347,11 @@ return function(self)
 			if PacketsIndex and FlightGlobals then
 				local PacketStandIn = setmetatable({
 					Encode = function(_, Name, Arguments, ...)
+						-- before the wait: by the time it is over the head has moved on
+						if Name == "BulletImpact" then
+							ClampToRealHead(Arguments)
+						end
+
 						if Name == "BulletImpact" and type(Arguments) == "table"
 							and States["Combat/Guns/InstantHit"].Value and States["Combat/Guns/InstantDelay"].Value
 						then
@@ -362,9 +405,13 @@ return function(self)
 	local Raycasting = Game.Libraries.Raycasting
 	local PenetrateTag = "Bullets Penetrate"
 	local TagCount = {}
+	local Walled = {} -- walls of shots still in flight: they carry the tag, and still count as walls for the next shot
 
 	local function Release(Parts)
 		for _, Part in Parts do
+			if not TagCount[Part] then
+				continue -- unloaded meanwhile
+			end
 			TagCount[Part] -= 1
 
 			if TagCount[Part] <= 0 then
@@ -422,7 +469,20 @@ return function(self)
 		return Farthest
 	end
 
-	local function Wallbang(Class, Gun, Origin, Direction)
+	local function ReleaseWalls(Parts)
+		for _, Part in Parts do
+			if Walled[Part] then
+				Walled[Part] -= 1
+				if Walled[Part] <= 0 then
+					Walled[Part] = nil
+				end
+			end
+		end
+		Release(Parts)
+	end
+
+	-- Aimed, when given, is where silent aim sends the shot: ahead of a moving target, where nobody stands yet
+	local function Wallbang(Class, Gun, Origin, Direction, Aimed)
 		local Globals = Game.Configs.Globals
 		local Velocity = Direction.Unit * Game.MuzzleSpeed(Gun)
 		local Gravity = Vector3.new(0, Globals.ProjectileGravity, 0)
@@ -430,6 +490,9 @@ return function(self)
 		local MaxWalls = States["Combat/Guns/Wallbang/Max"].Value
 
 		local Near = FarthestTarget(Class, Origin, Velocity, Gravity)
+		if Aimed then
+			Near = math.max(Near or 0, (Aimed - Origin).Magnitude / math.max(Velocity.Magnitude, 1))
+		end
 		if not Near then
 			return
 		end
@@ -452,6 +515,17 @@ return function(self)
 			Time += 1 / 60
 			local To = Origin + Velocity * Time + Gravity * Time ^ 2
 
+			-- the step that passes the aimed point ends there: walls past it are none of this shot's business
+			local Arrives = false
+			local Along = To - From
+			if Aimed and Along.Magnitude > 0 then
+				local Part = math.clamp((Aimed - From):Dot(Along) / Along:Dot(Along), 0, 1)
+				local Closest = From + Along * Part
+				if Part < 1 and (Aimed - Closest).Magnitude < 3 then
+					To, Arrives = Closest, true
+				end
+			end
+
 			-- every part on this step, nearest first, until a character or something that cannot be shot through
 			for _ = 1, 32 do
 				local Result = workspace:Raycast(From, To - From, Params)
@@ -470,8 +544,8 @@ return function(self)
 					return
 				end
 
-				-- parts the bullet already passes through are left as they are
-				if not Raycasting.bulletCastLightFilter(Part, true) then
+				-- parts the bullet already passes through are left as they are, and it breaks windows by itself
+				if Walled[Part] or (not Raycasting.bulletCastLightFilter(Part, true) and not Game.IsWindow(Part)) then
 					if #Walls >= MaxWalls then
 						return
 					end
@@ -482,6 +556,7 @@ return function(self)
 			end
 
 			From = To
+			Reached = Reached or Arrives
 		end
 
 		if not Reached or #Walls == 0 then
@@ -489,6 +564,7 @@ return function(self)
 		end
 
 		for _, Part in Walls do
+			Walled[Part] = (Walled[Part] or 0) + 1
 			TagCount[Part] = (TagCount[Part] or 0) + 1
 			if TagCount[Part] == 1 then
 				CollectionService:AddTag(Part, PenetrateTag)
@@ -496,7 +572,7 @@ return function(self)
 		end
 
 		-- the bullet lands after its flight time, or at once with instant hit
-		task.delay(Time + 0.5, Release, Walls)
+		task.delay(Time + 0.5, ReleaseWalls, Walls)
 	end
 
 	--// Shooting from a vehicle
@@ -545,6 +621,8 @@ return function(self)
 	end)
 
 	-- silent aim: moves Arguments[5] (the aim direction) onto the target
+	local Hopeless, HopelessAt = nil, 0 -- the target the last search found no way to, and when
+
 	local function Redirect(Arguments)
 		-- Arguments[1] is your Character: Zooming is the scope, AimingInput the aim button (Cameras/Character.lua)
 		local Character = Arguments[1]
@@ -590,8 +668,9 @@ return function(self)
 		end
 		-- the bullet is not instant: it takes time to arrive, drops under gravity and the target keeps moving,
 		-- so aim where the target will be and above it by how far the bullet will have dropped
-		local Predict = States["Combat/Silent/Prediction"].Value
-		local Drop = States["Combat/Silent/Drop"].Value
+		-- the ragebot always does both, whatever silent aim is set to
+		local Predict = Rage or States["Combat/Silent/Prediction"].Value
+		local Drop = Rage or States["Combat/Silent/Drop"].Value
 		local Globals = Game.Configs.Globals
 		local Speed = Game.MuzzleSpeed(Arguments[3])
 
@@ -599,27 +678,50 @@ return function(self)
 		local Instant = AtOnce()
 		local Lead = if Predict and not Instant then Game.GetLead(Target, type(Arguments[1]) == "table" and Arguments[1].Instance or nil) else nil
 
-		-- Manipulation (Game.Manipulate): when the shot cannot get through from here, it starts from where it can
-		if States["Combat/Guns/Manipulation"].Value and type(Character) == "table" and Character.Instance then
-			local Ok, Point = pcall(function()
+		-- Manipulation (Game.Manipulate): when the shot cannot get through from here, it is aimed at a point it can get to,
+		-- and started from another place when it has to be
+		if States["Combat/Guns/Manipulation"].Value and type(Character) == "table" and Character.Instance
+			and not (Hopeless == Target and os.clock() - HopelessAt < 0.15)
+		then
+			local Ok, From, Aim = pcall(function()
 				local Head = Character.Instance:FindFirstChild("Head")
-				return Head and Game.Manipulate(Origin, Head.Position, Goal, Lead, Speed)
+				if not Head then
+					return nil
+				end
+
+				local Names = if Rage then Rage.Names() else Game.AimNames
+				local Walls = if States["Combat/Guns/Wallbang"].Value or (Rage and States["Combat/Rage/Wallbang"].Value)
+					then States["Combat/Guns/Wallbang/Max"].Value
+					else 0
+
+				return Game.Manipulate(Origin, Head.Position, Game.PartsOf(Target, Part, Names), Lead, Speed, Walls)
 			end)
 
-			if Ok and Point then
-				Origin, Arguments[4] = Point, Point
+			if not Ok then
+				warn("[Citadelle] manipulation:", From)
+			elseif From then
+				Origin, Arguments[4] = From, From
+				Goal = Aim
+			else
+				Hopeless, HopelessAt = Target, os.clock()
 			end
 		end
 
 		local Direction = (Goal - Origin).Unit
+		local Aimed = Goal
 
 		if Predict or Drop then
 			local Gravity = if Drop then Vector3.new(0, Globals.ProjectileGravity, 0) else Vector3.zero
 
-			Direction = Ballistics.Solve(Origin, Goal, Lead, Speed, Gravity) or Direction
+			local Solved, Time, Point = Ballistics.Solve(Origin, Goal, Lead, Speed, Gravity)
+			if Solved then
+				-- Point is where the barrel points, held above the target by what the bullet will drop on the way
+				Direction, Aimed = Solved, Point + Gravity * Time ^ 2
+			end
 		end
 
 		Arguments[5] = Direction
+		return Aimed
 	end
 
 	do --@ target motion, measured every frame so a target's speed is already known when a shot is fired
@@ -628,7 +730,9 @@ return function(self)
 		-- Only while something reads it (silent aim, aim assist, grenade aim), and zombies only when they can be targets:
 		-- there can be hundreds of them, and this runs every frame.
 		Tracker.Connection(RunService.Heartbeat:Connect(function()
-			if not (States["Combat/Silent/Enabled"].Value or States["Combat/Aim/Enabled"].Value
+			local Bind = States["Combat/Silent/Enabled"].Keybind
+
+			if not (States["Combat/Silent/Enabled"].Value or (Bind and Bind.Key) or States["Combat/Aim/Enabled"].Value
 				or States["Combat/Aim/PredictionPoint"].Value
 				or States["Combat/Grenades/ThrowAim"].Value or States["Combat/Rage/Enabled"].Value)
 			then
@@ -637,6 +741,8 @@ return function(self)
 
 			local Checks = States["Combat/Selection/Checks"].Value
 			local Zombies = type(Checks) == "table" and Checks["Include Zombies"]
+			-- hundreds of zombies: the ones past targeting range are never aimed at
+			local Range = States["Combat/Selection/Distance"].Value + 50
 
 			for _, Name in Folders do
 				if Name == "Zombies" and not Zombies then
@@ -648,9 +754,9 @@ return function(self)
 				if Folder then
 					for _, Model in Folder:GetChildren() do
 						local Root = Model:FindFirstChild("HumanoidRootPart")
-						if Root then
-							local Far = (Root.Position - workspace.CurrentCamera.CFrame.Position).Magnitude > 500
-							Motion.Record(Model, Root.Position, if Far then 0.5 else nil)
+						local Away = Root and (Root.Position - workspace.CurrentCamera.CFrame.Position).Magnitude
+						if Away and (Name ~= "Zombies" or Away < Range) then
+							Motion.Record(Model, Root.Position, if Away > 500 then 0.5 else nil)
 						end
 					end
 				end
@@ -860,15 +966,16 @@ return function(self)
 
 			local Arguments = table.pack(...)
 
+			local Aimed = nil
 			if Silent then
-				Redirect(Arguments)
+				Aimed = Redirect(Arguments)
 			end
 
 			-- after silent aim, so the path traced is the one the bullet will take
 			if Penetrate and type(Arguments[1]) == "table" and type(Arguments[3]) == "table"
 				and typeof(Arguments[4]) == "Vector3" and typeof(Arguments[5]) == "Vector3"
 			then
-				local Ok, Error = pcall(Wallbang, Arguments[1], Arguments[3], Arguments[4], Arguments[5])
+				local Ok, Error = pcall(Wallbang, Arguments[1], Arguments[3], Arguments[4], Arguments[5], Aimed)
 				if not Ok then
 					warn("[Citadelle] wallbang:", Error)
 				end
@@ -1114,15 +1221,6 @@ return function(self)
 					Arguments.LookDirection = Vector3.new(Look.X * Cos + Look.Z * Sin, Look.Y, Look.Z * Cos - Look.X * Sin)
 				end
 
-				if Game.AntiAim and typeof(Arguments.LookDirection) == "Vector3" then
-					Arguments.LookDirection = Game.AntiAim(Arguments.LookDirection)
-				end
-
-				-- the velocity and stance anti aim tells (Features/Misc/Actions.luau)
-				if Game.DesyncReport then
-					pcall(Game.DesyncReport, Arguments)
-				end
-
 				-- Aim While Sprinting keeps RunningInput off so the zoom stays, the speed is still a sprint's
 				if Game.SprintReport and Game.SprintReport() then
 					Arguments.RunningInput = true
@@ -1148,36 +1246,8 @@ return function(self)
 			-- be well outside the real head. The head it hit is the enlarged one whose box holds Position. The impact is
 			-- pulled into the real head's size and the direction re-aimed from the reported origin to that point, so the
 			-- packet reads as an ordinary shot that hit the real head.
-			if Name == "BulletImpact" and type(Arguments) == "table" and Game.HitboxRealSizes then
-				local Impact, Position = Arguments.RelativeImpact, Arguments.Position
-
-				if typeof(Impact) == "Vector3" and typeof(Position) == "Vector3" then
-					for Head, Real in Game.HitboxRealSizes do
-						local Local = Head.CFrame:PointToObjectSpace(Position)
-						local Half = Head.Size / 2
-
-						if (Local - Impact).Magnitude < 0.05 and math.abs(Local.X) <= Half.X + 0.05
-							and math.abs(Local.Y) <= Half.Y + 0.05 and math.abs(Local.Z) <= Half.Z + 0.05
-						then
-							local Inner = Real / 2 * 0.9
-							local Clamped = Vector3.new(
-								math.clamp(Impact.X, -Inner.X, Inner.X),
-								math.clamp(Impact.Y, -Inner.Y, Inner.Y),
-								math.clamp(Impact.Z, -Inner.Z, Inner.Z)
-							)
-
-							Arguments.RelativeImpact = Clamped
-							Arguments.Position = Head.CFrame:PointToWorldSpace(Clamped)
-
-							local Origin, Direction = Arguments.RelativeOrigin, Arguments.RelativeDirection
-							if typeof(Origin) == "Vector3" and typeof(Direction) == "Vector3" and (Clamped - Origin).Magnitude > 0 then
-								Arguments.RelativeDirection = (Clamped - Origin).Unit * Direction.Magnitude
-							end
-
-							break
-						end
-					end
-				end
+			if Name == "BulletImpact" then
+				ClampToRealHead(Arguments)
 			end
 
 			-- the shot watcher (Features/Combat/HitNotify.luau) keeps each impact on a player until the server answers

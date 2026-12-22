@@ -65,7 +65,8 @@ function Updates.Check()
 	local Result = { Status = "Skipped", Current = Current }
 	local Version = Updates.Parse(Current)
 
-	if not Version or _P.cfg == "Debug" then
+	-- v0.0.0 is a local build: every release would count as newer
+	if not Version or _P.cfg == "Debug" or Current == "v0.0.0" then
 		return Result
 	end
 

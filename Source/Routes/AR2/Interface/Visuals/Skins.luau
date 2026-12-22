@@ -77,7 +77,7 @@ return function(self)
 	})
 
 	-- the weapon and the cards first, so a whole page of them is in view, the rest under
-	local Section = Tab:Section({ Name = "Skins", Icon = "cube" })
+	local Section = Tab:Section({ Name = "Weapon Skins", Icon = "cube" })
 
 	local First = Section:Row()
 	local Weapon = First:Dropdown({
@@ -257,6 +257,105 @@ return function(self)
 		end,
 	})
 
+	--@ character skins
+	local Character = Tab:Section({ Name = "Character Skins", Icon = "smile" })
+
+	local Top = Character:Row()
+	local Slot = Top:Dropdown({
+		Name = "Slot",
+		Options = table.clone(Skins.Slots),
+		Default = "Hat",
+		Multi = false,
+		MaxRows = 8,
+		Tooltip = "Where it is worn. Top and Bottom list the 3D pieces: plain shirts and trousers cannot be shown.",
+		Flag = "Skins/Slot",
+	})
+	local Find = Top:Textbox({ Name = "Search", Placeholder = "Search items", NoSave = true })
+
+	local Outfit
+	local Items = nil -- what can be worn, once read
+
+	-- the item seen from the front, filling the card
+	local function Wear(Template)
+		return function(Viewport)
+			local Model = Template:Clone()
+			Viewport.Ambient = Color3.fromRGB(200, 200, 200)
+			Viewport.LightColor = Color3.fromRGB(255, 255, 255)
+			Viewport.LightDirection = Vector3.new(-1, -2, 1)
+			Model.Parent = Viewport
+
+			-- the primary parts are only what the rest hangs on, and the game hides them
+			for _, Part in Model:GetDescendants() do
+				if Part:IsA("BasePart") and Part.Parent:IsA("Model") and Part.Parent.PrimaryPart == Part then
+					Part.Transparency = 1
+				end
+			end
+
+			local Box, Size = Model:GetBoundingBox()
+			local Camera = Instance.new("Camera")
+			Camera.FieldOfView = 30
+			local Half = math.tan(math.rad(Camera.FieldOfView / 2))
+			local Distance = math.max(Size.X / 2 / (Half * 1.6), Size.Y / 2 / Half) * 1.15 + Size.Z / 2
+			Camera.CFrame = CFrame.lookAt(Box.Position + Vector3.new(0.35, 0.15, -1).Unit * Distance, Box.Position)
+			Camera.Parent = Viewport
+			Viewport.CurrentCamera = Camera
+		end
+	end
+
+	local function Wardrobe()
+		if not Items then
+			return
+		end
+
+		local Wanted = string.lower(Find.Value or "")
+		local List = {}
+		if Wanted == "" then
+			table.insert(List, { Key = false, Name = "Your Own" })
+		end
+		for _, Item in Items[Slot.Value] or {} do
+			if Wanted == "" or string.find(string.lower(Item.Label), Wanted, 1, true) then
+				table.insert(List, { Key = Item.Name, Name = Item.Label, Draw = Wear(Item.Template) })
+			end
+		end
+
+		Outfit:SetItems(List)
+		Outfit:SetSelected(Skins.Outfit()[Slot.Value] or false)
+	end
+
+	Outfit = Character:Gallery({
+		Name = "Outfit Cards",
+		Columns = 4,
+		CellHeight = 78,
+		Height = 246,
+		Empty = "Waiting for the game to load its items",
+		Callback = function(Name)
+			Skins.Wear(Slot.Value, Name or nil)
+		end,
+	})
+	Character:Button({
+		Name = "Take Everything Off",
+		Tooltip = "Back to what you really wear. Character skins only change what you see.",
+		Callback = function()
+			Skins.Undress()
+		end,
+	})
+
+	Slot:OnChanged(Wardrobe)
+	Find:OnChanged(Wardrobe)
+	Skins.OnOutfit(function()
+		Outfit:SetSelected(Skins.Outfit()[Slot.Value] or false)
+	end)
+
+	local Loader = task.spawn(function()
+		repeat
+			Items = Skins.Wearables()
+			if not Items then
+				task.wait(1)
+			end
+		until Items
+		Wardrobe()
+	end)
+
 	--@ options
 	local Options = Tab:Section({ Name = "Options", Icon = "gear" })
 
@@ -269,7 +368,7 @@ return function(self)
 	Options:Toggle({
 		Name = "Real Skin When Owned",
 		Default = true,
-		Description = "For skins marked OWNED the game is asked to paint your gun, so everyone sees it. Any other skin shows on your screen only.",
+		Tooltip = "For skins marked OWNED the game is asked to paint your gun, so everyone sees it. Any other skin shows on your screen only.",
 		Flag = "Skins/Real",
 	})
 	Options:Button({
@@ -354,5 +453,6 @@ return function(self)
 
 	Base.OnCleanup(function()
 		task.cancel(Follower)
+		task.cancel(Loader)
 	end)
 end

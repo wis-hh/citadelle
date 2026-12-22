@@ -96,7 +96,9 @@ return function(self)
 		Count = 0
 
 		local Camera = workspace.CurrentCamera
-		if not Toggle.Value or not Camera then
+		-- the hit marker is drawn with or without a crosshair
+		local Drawn = Toggle.Value
+		if not (Drawn or States["Visuals/Crosshair/HitMarker"].Value) or not Camera then
 			return
 		end
 
@@ -116,7 +118,7 @@ return function(self)
 		local Smooth = 1 - math.exp(-Delta * 14)
 
 		local SpreadNow = 0
-		if States["Visuals/Crosshair/Spread"].Value then
+		if Drawn and States["Visuals/Crosshair/Spread"].Value then
 			local Ok, Value = pcall(GunSpread, Camera)
 			SpreadNow = if Ok and type(Value) == "number" then Value else 0
 		end
@@ -166,52 +168,54 @@ return function(self)
 			Color = Marker.Color.Value:Lerp(Color, math.clamp(Age, 0, 1))
 		end
 
-		--// Rays
-		local Set = Rays[Style] or Rays.Cross
-		local Outlines = {}
-		local Colored = {}
+		if Drawn then
+			--// Rays
+			local Set = Rays[Style] or Rays.Cross
+			local Outlines = {}
+			local Colored = {}
 
-		for _, Degrees in Set do
-			if Style == "Cross" and Degrees == 0 and States["Visuals/Crosshair/TStyle"].Value then
-				continue
+			for _, Degrees in Set do
+				if Style == "Cross" and Degrees == 0 and States["Visuals/Crosshair/TStyle"].Value then
+					continue
+				end
+
+				local Radians = math.rad(Degrees + Angle)
+				local Direction = Vector2.new(math.sin(Radians), -math.cos(Radians))
+				local From, To = Center + Direction * Gap, Center + Direction * (Gap + Length)
+
+				table.insert(Colored, { From, To })
+				-- a little longer at both ends so the border wraps the tips too
+				table.insert(Outlines, { From - Direction, To + Direction })
 			end
 
-			local Radians = math.rad(Degrees + Angle)
-			local Direction = Vector2.new(math.sin(Radians), -math.cos(Radians))
-			local From, To = Center + Direction * Gap, Center + Direction * (Gap + Length)
-
-			table.insert(Colored, { From, To })
-			-- a little longer at both ends so the border wraps the tips too
-			table.insert(Outlines, { From - Direction, To + Direction })
-		end
-
-		-- the dark border first, under the colored lines
-		if Outlined then
-			for _, Pair in Outlines do
-				Push("Line", Pair[1], Pair[2], Black, Opacity * 0.8, Thickness + 2)
-			end
-		end
-
-		for _, Pair in Colored do
-			Push("Line", Pair[1], Pair[2], Color, Opacity, Thickness)
-		end
-
-		--// Ring
-		if Style == "Circle" then
-			local Radius = Gap + Length / 2
-
+			-- the dark border first, under the colored lines
 			if Outlined then
-				Push("Circle", Center, Radius, Black, Opacity * 0.8, 48, Thickness + 2)
+				for _, Pair in Outlines do
+					Push("Line", Pair[1], Pair[2], Black, Opacity * 0.8, Thickness + 2)
+				end
 			end
-			Push("Circle", Center, Radius, Color, Opacity, 48, Thickness)
-		end
 
-		--// Dot
-		if States["Visuals/Crosshair/Dot"].Value then
-			if Outlined then
-				Push("FilledCircle", Center, Thickness + 1, Black, Opacity * 0.8, 16)
+			for _, Pair in Colored do
+				Push("Line", Pair[1], Pair[2], Color, Opacity, Thickness)
 			end
-			Push("FilledCircle", Center, Thickness, Color, Opacity, 16)
+
+			--// Ring
+			if Style == "Circle" then
+				local Radius = Gap + Length / 2
+
+				if Outlined then
+					Push("Circle", Center, Radius, Black, Opacity * 0.8, 48, Thickness + 2)
+				end
+				Push("Circle", Center, Radius, Color, Opacity, 48, Thickness)
+			end
+
+			--// Dot
+			if States["Visuals/Crosshair/Dot"].Value then
+				if Outlined then
+					Push("FilledCircle", Center, Thickness + 1, Black, Opacity * 0.8, 16)
+				end
+				Push("FilledCircle", Center, Thickness, Color, Opacity, 16)
+			end
 		end
 
 		--// Hit marker: four short diagonal marks that fly outward and fade

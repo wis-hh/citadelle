@@ -215,6 +215,8 @@ return function(self)
 		return Best
 	end
 
+	local PayingOut = {} -- stat -> until when what was last used is still filling it
+
 	Tracker.NewThread(function()
 		while true do
 			task.wait(1)
@@ -243,11 +245,16 @@ return function(self)
 			for _, Need in Wanted do
 				local Bar = Character[Need.Stat]
 
-				if Bar and Bar:Get(true) * 100 < Need.Below then
+				if Bar and os.clock() >= (PayingOut[Need.Stat] or 0) and Bar:Get(true) * 100 < Need.Below then
 					local Item = FindItem(Inventory, Need.Stat, Need.Medical)
 
 					if Item then
 						LastConsume = os.clock()
+
+						local Restore = Item.UseRestore and Item.UseRestore[Need.Stat]
+						if type(Restore) == "table" and type(Restore.Time) == "number" then
+							PayingOut[Need.Stat] = os.clock() + Restore.Time
+						end
 
 						task.spawn(function()
 							local Ok, Used = pcall(Character.EquipOverwriteUseSequence, Character, Item)
@@ -458,8 +465,34 @@ return function(self)
 		return nil
 	end
 
+	local Carried = {} -- ids of what you have carried since Auto Loot went on: dropping one is meant
+
+	local function Remember(Inventory)
+		for _, Container in Inventory.Containers do
+			if Container.IsCarried then
+				for _, Item in Container.Occupants do
+					Carried[Item.Id] = true
+				end
+			end
+		end
+		for _, Value in Inventory.Equipment or {} do
+			if type(Value) == "table" then
+				local List = rawget(Value, "Items")
+				for _, Item in if type(List) == "table" then List else { Value } do
+					if type(Item) == "table" and Item.Id then
+						Carried[Item.Id] = true
+					end
+				end
+			end
+		end
+	end
+
 	local function LootOnce()
 		local Character, Inventory = GetInventory()
+
+		if Inventory then
+			Remember(Inventory)
+		end
 
 		if not Character or not Inventory or Character.UsingItem ~= false
 			or not Character.Health or Character.Health:Get() <= 0
@@ -476,7 +509,7 @@ return function(self)
 			end
 
 			for _, Item in Container.Occupants do
-				if Item.Destroyed or Now < (Refused[Item.Id] or 0) then
+				if Item.Destroyed or Carried[Item.Id] or Now < (Refused[Item.Id] or 0) then
 					continue
 				end
 
@@ -505,6 +538,7 @@ return function(self)
 
 			if not States["Misc/Loot/Enabled"].Value then
 				table.clear(Refused)
+				table.clear(Carried)
 				continue
 			end
 

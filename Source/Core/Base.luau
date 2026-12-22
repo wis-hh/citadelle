@@ -129,7 +129,7 @@ do
 end
 
 function Base.AddSettings()
-	Window:Category("Other")
+	Window:Category("Miscellaneous")
 	local Tab = Window:Tab({ Name = "Settings", Icon = "gear" })
 	Window:BuildSettings(Tab)
 

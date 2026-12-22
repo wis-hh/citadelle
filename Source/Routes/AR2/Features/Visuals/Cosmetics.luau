@@ -1,6 +1,7 @@
 local RunService = game:GetService("RunService")
 local Base = require("@core/Base")
 local Game = require("@routes/AR2/Game")
+local Skins = require("../../Skins")
 local States = Base.Flags
 
 local StepName = "Citadelle Cosmetics"
@@ -24,24 +25,33 @@ local LimbNames = {
 -- not in the character, so nothing in the character's own model is added to. First person fades them the way the game
 -- fades the limb each is welded to.
 return function(self)
-	-- Part -> what it was before this touched it, for each thing being changed
+	-- Part -> what it was before this touched it, for each thing being changed. Not weak tables: the script's handle of a
+	-- part can be collected while the part lives on, and its original would be lost with it
 	local Groups = {
-		Body = setmetatable({}, { __mode = "k" }),
-		Gun = setmetatable({}, { __mode = "k" }),
-		Hidden = setmetatable({}, { __mode = "k" }),
+		Body = {},
+		Gun = {},
+		Hidden = {},
+		Outfit = {}, -- your real gear, out of the way of a character skin
 	}
 
 	local function Entered(Group, Part)
 		local Entry = Group[Part]
 
 		if not Entry then
-			Entry = { Transparency = Part.Transparency }
+			-- painted already: what it had before the paint is its own, not what the paint shows now
+			local Painted = if Group == Groups.Outfit or Group == Groups.Hidden then Groups.Body[Part] else nil
+			Entry = { Transparency = if Painted then Painted.Transparency else Part.Transparency }
 
-			if Part:IsA("BasePart") then
+			-- what hides a part only ever changes its transparency. Saving its colour here would save the paint it may be
+			-- wearing, and hand that back as its own
+			if Group ~= Groups.Hidden and Group ~= Groups.Outfit and Part:IsA("BasePart") then
 				Entry.Color, Entry.Material = Part.Color, Part.Material
 			end
 
 			Group[Part] = Entry
+			Entry.Gone = Part.Destroying:Connect(function()
+				Group[Part] = nil
+			end)
 		elseif Entry.Wrote == nil or Part.Transparency ~= Entry.Wrote then
 			-- not what was written last: the game changed it (hiding a limb, a magazine). That is the value to give back
 			Entry.Transparency = Part.Transparency
@@ -52,6 +62,8 @@ return function(self)
 
 	local function Restore(Group)
 		for Part, Entry in Group do
+			Entry.Gone:Disconnect()
+
 			if Part.Parent then
 				pcall(function()
 					Part.Transparency = Entry.Transparency
@@ -77,6 +89,11 @@ return function(self)
 	end
 
 	local function Paint(Group, Part, Color, Material, Transparency, Plain)
+		-- gone meanwhile (the lists are up to half a second old), or out of sight under a character skin
+		if not Part.Parent or Groups.Outfit[Part] then
+			return
+		end
+
 		local Entry = Entered(Group, Part)
 
 		-- hidden by the game, and so left hidden
@@ -97,7 +114,9 @@ return function(self)
 		if Part.Transparency ~= Wanted then
 			Part.Transparency = Wanted
 		end
-		Entry.Wrote = Wanted
+		-- read back, not Wanted: the property holds less precision than a Lua number (0.35 comes back as 0.3499999...), and
+		-- comparing with what was asked for would take our own value for the game's and give it back as the original
+		Entry.Wrote = Part.Transparency
 
 		-- textures come back when Plain is turned off while the paint stays on
 		if not Plain and Entry.Plain then
@@ -133,13 +152,13 @@ return function(self)
 		end
 	end
 
-	local function Hide(Part)
-		local Entry = Entered(Groups.Hidden, Part)
+	local function Hide(Part, Group)
+		local Entry = Entered(Group or Groups.Hidden, Part)
 
 		if Part.Transparency < 1 then
 			Part.Transparency = 1
 		end
-		Entry.Wrote = 1
+		Entry.Wrote = Part.Transparency
 	end
 
 	-- the parts and decals under a folder of the character, looked for twice a second
@@ -453,6 +472,145 @@ return function(self)
 		end
 	end
 
+	--// Character skins (Skins.luau: what you chose)
+	-- The item's model is welded to your limbs the way the game dresses a character (Libraries/Wardrobe.lua), but it
+	-- lives in the camera like the costume: nothing is added to the character, and nothing about it can collide or be hit.
+	-- What you really wear in that slot is made see-through while it is on.
+	local Outfit = nil -- { For, Signed, Folder, Parts = { { Part, Mirror } } }
+
+	local function Undress()
+		if Outfit then
+			Outfit.Folder:Destroy()
+			Outfit = nil
+		end
+		Restore(Groups.Outfit)
+	end
+
+	-- one piece of a clothing or gear model, whose primary part is named after the limb it goes on
+	local function Attach(Model, Piece, Made)
+		local Primary = Piece.PrimaryPart
+		local Limb = Primary and Model:FindFirstChild(Primary.Name)
+		if not Limb then
+			Piece:Destroy()
+			return
+		end
+
+		local Parts = {}
+		for _, Item in Piece:GetDescendants() do
+			if Item:IsA("BasePart") then
+				table.insert(Parts, { Part = Item, Offset = Primary.CFrame:ToObjectSpace(Item.CFrame) })
+			end
+		end
+		-- the joints and scripts it came with go first, or they would pull at the welds
+		for _, Item in Piece:GetDescendants() do
+			if Item:IsA("JointInstance") or Item:IsA("WeldConstraint") or Item:IsA("Constraint") or Item:IsA("LuaSourceContainer") then
+				Item:Destroy()
+			end
+		end
+
+		-- as the game does: the primary part is only the point the rest hangs on
+		Primary.Transparency = 1
+		local Decal = Primary:FindFirstChildOfClass("Decal")
+		if Decal then
+			Decal:Destroy()
+		end
+
+		local Mirror = if Following[Limb.Name] then Limb else Model:FindFirstChild("Head") or Limb
+		for _, Entry in Parts do
+			local Part = Entry.Part
+			Part.Anchored, Part.CanCollide, Part.CanQuery, Part.CanTouch, Part.Massless = false, false, false, false, true
+			Part.CFrame = Limb.CFrame * Entry.Offset
+
+			local Weld = Instance.new("Weld")
+			Weld.Part0, Weld.Part1, Weld.C0 = Limb, Part, Entry.Offset
+			Weld.Parent = Part
+
+			table.insert(Made.Parts, { Part = Part, Mirror = Mirror })
+		end
+	end
+
+	local function Dress(Model, Choices, Signed)
+		local Wearables = Skins.Wearables()
+		if not Wearables then
+			return nil
+		end
+
+		local Folder = Instance.new("Folder")
+		Folder.Name = "Citadelle Outfit"
+		local Made = { For = Model, Signed = Signed, Folder = Folder, Parts = {}, Slots = {} }
+
+		for Slot, Name in Choices do
+			for _, Item in Wearables[Slot] or {} do
+				if Item.Name ~= Name then
+					continue
+				end
+
+				local Copy = Item.Template:Clone()
+				Copy.Parent = Folder
+				local Before = #Made.Parts
+				for _, Piece in if Item.Clothing then Copy:GetChildren() else { Copy } do
+					if Piece:IsA("Model") then
+						Attach(Model, Piece, Made)
+					end
+				end
+				if #Made.Parts > Before then
+					Made.Slots[Slot] = true
+				end
+				break
+			end
+		end
+
+		Folder.Parent = workspace.CurrentCamera
+		return Made
+	end
+
+	local function DressStep(Model, Costumed, Now)
+		local Choices = Skins.Outfit()
+		if Costumed or not next(Choices) then
+			if Outfit or next(Groups.Outfit) then
+				Undress()
+			end
+			return
+		end
+
+		local Signed = {}
+		for Slot, Name in Choices do
+			table.insert(Signed, `{Slot}={Name}`)
+		end
+		table.sort(Signed)
+		Signed = table.concat(Signed, ";")
+
+		if not Outfit or Outfit.For ~= Model or Outfit.Signed ~= Signed or Outfit.Folder.Parent ~= workspace.CurrentCamera then
+			Undress()
+			Outfit = Dress(Model, Choices, Signed)
+			if not Outfit then
+				return
+			end
+		end
+
+		local Equipment = Model:FindFirstChild("Equipment")
+		for _, Part in Listed("Equipment", Equipment, Now) do
+			local Item = Part
+			while Item.Parent and Item.Parent ~= Equipment do
+				Item = Item.Parent
+			end
+
+			-- the two accessory slots are "Accessory1" and "Accessory2"
+			local Slot = Item:GetAttribute("EquipSlot")
+			if type(Slot) == "string" and Outfit.Slots[(string.gsub(Slot, "%d+$", ""))] then
+				Hide(Part, Groups.Outfit)
+			end
+		end
+
+		-- first person fades the limbs, and what hangs on them goes with them
+		for _, Entry in Outfit.Parts do
+			local Fade = Entry.Mirror.LocalTransparencyModifier
+			if Entry.Part.LocalTransparencyModifier ~= Fade then
+				Entry.Part.LocalTransparencyModifier = Fade
+			end
+		end
+	end
+
 	local Limbs, Found, FoundAt, Missing = {}, nil, 0, false
 	local Told = false -- the notice that the model is loading, said once
 
@@ -465,6 +623,7 @@ return function(self)
 
 		if not Model or not Model.Parent then
 			DestroyCostume()
+			Undress()
 			return
 		end
 
@@ -549,6 +708,9 @@ return function(self)
 			Restore(Groups.Hidden)
 		end
 
+		--// Character skins
+		DressStep(Model, Costume ~= nil, Now)
+
 		--// Body
 		local Body = States["Cosmetics/Body/Enabled"]
 
@@ -575,6 +737,10 @@ return function(self)
 							Paint(Groups.Body, Item, Color, Material, Transparency, false)
 						end
 					end
+				end
+
+				for _, Entry in if Outfit then Outfit.Parts else {} do
+					Paint(Groups.Body, Entry.Part, Color, Material, Transparency, false)
 				end
 			end
 		elseif next(Groups.Body) then
@@ -627,6 +793,7 @@ return function(self)
 			end
 		end
 		DestroyCostume()
+		Undress()
 
 		for _, Group in Groups do
 			Restore(Group)

@@ -29,6 +29,19 @@ return function(self)
 	-- change with "Change Firemode", so a mode the gun does not really have is the server's to refuse.
 	local Original = setmetatable({}, { __mode = "k" })
 
+	-- the list goes back, and so does the selected mode when it is one the gun does not have
+	local function GiveModesBack(Item, Saved)
+		Item.FireModes = Saved.Modes
+
+		local Modes = Saved.Modes
+		if Modes and Modes[1] and not table.find(Modes, Item.FireMode) then
+			Item.FireMode = Modes[1]
+			pcall(function()
+				Game.Libraries.Network:Send("Change Firemode", Item.Id, Item.FireMode)
+			end)
+		end
+	end
+
 	Tracker.Connection(RunService.Heartbeat:Connect(function()
 		-- off, with no gun still holding a changed list: nothing to look at
 		if not States["Combat/Guns/AllFireModes"].Value and next(Original) == nil then
@@ -47,7 +60,7 @@ return function(self)
 				Item.FireModes = table.clone(AllModes)
 			end
 		elseif Original[Item] then
-			Item.FireModes = Original[Item].Modes
+			GiveModesBack(Item, Original[Item])
 			Original[Item] = nil
 		end
 	end))
@@ -70,21 +83,128 @@ return function(self)
 
 	-- Looked at every frame: the reload starts the frame after the last round is fired, with no wait for a timer.
 	local NextTry = 0
+	local Refusals, RefusedItem = 0, nil -- how often in a row the game said no, and for which gun
+	local Sent = nil -- the reload last asked for: the server takes a moment to fill the gun
+	local Lagging = nil -- since when an internal magazine's two counts have disagreed
+	local OtherGun -- another gun with rounds in it (set below, with the other inventory helpers)
+	-- the gun in your hands a frame ago, and whether it had something to shoot
+	local Last, WasLoaded = nil, false
 
 	Tracker.Connection(RunService.Heartbeat:Connect(function()
+		local Character, Item = Equipped()
+		local Loaded = Item ~= nil and not IsEmpty(Item)
+
+		-- Switch When Empty: only for a gun that ran dry in your hands, so an empty gun you take out can still be reloaded
+		local RanDry = Item ~= nil and Item == Last and WasLoaded and not Loaded
+		Last, WasLoaded = Item, Loaded
+
+		if RanDry and States["Combat/Guns/AutoSwitch"].Value and not Item.Reloading and OtherGun then
+			local Other = OtherGun(Character, Item)
+			if Other then
+				-- the game's own call, as taking it out by its key does
+				NextTry = os.clock() + ReloadAgain
+				task.spawn(pcall, Character.Equip, Character, Other)
+				return
+			end
+		end
+
 		if os.clock() < NextTry
 			or not (States["Combat/Guns/AutoReload"].Value or (States["Combat/Rage/Enabled"].Value and States["Combat/Rage/Reload"].Value))
 		then
 			return
 		end
 
-		local Character, Item = Equipped()
+		if not (Item and not Item.Reloading and Item.OnReload and IsEmpty(Item)) then
+			Lagging = nil
+			if Item and not IsEmpty(Item) then
+				Refusals, Sent = 0, nil
+			end
+			return
+		end
 
-		if Item and not Item.Reloading and Item.OnReload and IsEmpty(Item) then
-			local Ok, Started = pcall(Item.OnReload, Item, Character)
-			NextTry = os.clock() + (if Ok and Started then ReloadAgain else ReloadRefused)
+		local Now = os.clock()
+		local Magazine = Item.Attachments and Item.Attachments.Ammo
+
+		-- still the same empty magazine right after a reload: the server has not answered yet
+		if Sent and Sent.Item == Item and Sent.Magazine == Magazine and Now - Sent.At < 2 then
+			return
+		end
+
+		-- an internal magazine is loaded by how many the server still counts in it, which lags behind your last shots
+		if Item.FireConfig and Item.FireConfig.InternalMag and (Item.Amount or 0) > (Item.WorkingAmount or 0) then
+			Lagging = Lagging or Now
+			if Now - Lagging < 1 then
+				return
+			end
+		end
+		Lagging = nil
+
+		if Item ~= RefusedItem then
+			Refusals, RefusedItem = 0, Item
+		end
+
+		local Ok, Started = pcall(Item.OnReload, Item, Character)
+
+		if Ok and Started then
+			Refusals, Sent = 0, { Item = Item, Magazine = Magazine, At = Now }
+			NextTry = Now + ReloadAgain
+		else
+			-- no ammo, mostly, and every refusal is an error message on screen: asked less and less often
+			Refusals += 1
+			NextTry = Now + math.min(ReloadRefused * 2 ^ (Refusals - 1), 30)
 		end
 	end))
+
+	--@ no sway: what moves the gun apart from recoil
+	-- A scoped shot goes where the gun model points, and the game's animator moves that model with your walking (the
+	-- Wobble and MoveVelocity springs), after your mouse (RotationVelocity) and on a change of stance (StanceBounce). Those
+	-- springs are made to read as at rest, on your own animator only. There is no breathing sway in this game.
+	local Swaying = { "WobblePos", "WobbleRot", "RotationVelocity", "MoveVelocity", "StanceBounce" }
+	local Stilled = nil -- the animator whose springs are held
+
+	local function AtRest()
+		return Vector3.zero
+	end
+
+	local Own = {} -- spring -> its own GetPosition, which lives on the spring itself and has to be put back as it was
+
+	local function Release()
+		for Spring, GetPosition in Own do
+			rawset(Spring, "GetPosition", GetPosition)
+		end
+		table.clear(Own)
+		Stilled = nil
+	end
+
+	local function Hold(Animator)
+		for _, Name in Swaying do
+			local Spring = Animator.Springs[Name]
+			if Spring then
+				Own[Spring] = rawget(Spring, "GetPosition")
+				rawset(Spring, "GetPosition", AtRest)
+			end
+		end
+	end
+
+	Tracker.Connection(RunService.Heartbeat:Connect(function()
+		if not States["Combat/Guns/NoSway"].Value then
+			Release()
+			return
+		end
+
+		local Current = Game.Classes.Players.get()
+		local Animator = Current and Current.Character and Current.Character.Animator
+
+		if Animator ~= Stilled then
+			Release()
+			if Animator and Animator.Springs then
+				Hold(Animator)
+				Stilled = Animator
+			end
+		end
+	end))
+
+	Base.OnCleanup(Release)
 
 	--@ keep firing through a reload
 	-- Classes/Characters.lua ends a held trigger when a reload starts: reloadAttempt runs the UseItem action with false,
@@ -208,6 +328,20 @@ return function(self)
 		return nil
 	end
 
+	-- the primary or secondary that is not Current and can be shot right away
+	OtherGun = function(Character, Current)
+		local Equipment = Character.Inventory and Character.Inventory.Equipment or {}
+
+		for _, Slot in { "Primary", "Secondary" } do
+			local Gun = Equipment[Slot]
+			if Gun and Gun ~= Current and Usable(Gun) then
+				return Gun
+			end
+		end
+
+		return nil
+	end
+
 	-- the character and gun a press would fire from the inventory, if it would
 	local function FromInventory()
 		if not States["Combat/Guns/FromInventory"].Value or Base.Window.Visible or GuiService.MenuIsOpen
@@ -223,7 +357,7 @@ return function(self)
 		end
 
 		local Held = Character.EquippedItem
-		if Held and (Held.Type == "Firearm" or Held.ConsumeConfig) then
+		if Held and Held.Type ~= "Melee" then
 			return nil
 		end
 
@@ -565,7 +699,7 @@ return function(self)
 
 	Base.OnCleanup(function()
 		for Item, Saved in Original do
-			Item.FireModes = Saved.Modes
+			GiveModesBack(Item, Saved)
 		end
 		table.clear(Original)
 	end)

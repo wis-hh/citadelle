@@ -70,6 +70,7 @@ export type Options = {
 	FOV: number?,         -- ignore aim parts farther than this many pixels from the mouse
 	Extra: {Model}?,      -- extra non-player models to consider, like zombies
 	Mode: string?,        -- "Mouse", "Player" or "Both", see below
+	Score: ((Player?, Model, number, number) -> number)?, -- used instead of Mode: (player, model, mouse, studs), lowest wins
 	Parts: {string}?,     -- aim part names to look for, default { "HumanoidRootPart" }
 	ClosestPart: boolean?, -- true: use whichever of Parts is closest to the mouse, false: the first one found
 }
@@ -141,29 +142,36 @@ function Targeting.GetClosest(Options: Options): (Model?, BasePart?, number?)
 		return Found
 	end
 
+	-- who there is to choose from, with what each of their parts would score
+	local Candidates = {}
+
 	local function Consider(Player: Player?, Character: Model?)
 		if not Character then return end
 
-		for _, Entry in Measure(Character) do
-			if not Filters or PassesAll(Filters, Player, Character, Entry.Part) then
-				local Score
-				if Options.Mode == "Mouse" then
-					Score = Entry.Mouse
-				elseif Options.Mode == "Player" then
-					Score = Entry.World
-				else
-					Score = Entry.Mouse / MouseScale + Entry.World / PlayerScale
-				end
+		local Entries = Measure(Character)
+		if #Entries == 0 then return end
 
-				local Rank = if Targeting.IsPreferred(Player, Character) then 1 else 0
-				if Rank > BestRank or (Rank == BestRank and Score < BestScore) then
-					BestCharacter, BestPart, BestScore, BestRank = Character, Entry.Part, Score, Rank
-				end
-
-				-- parts are sorted by mouse distance, the first one that passes is the closest
-				break
+		local Least = math.huge
+		for _, Entry in Entries do
+			if Options.Score then
+				Entry.Score = Options.Score(Player, Character, Entry.Mouse, Entry.World)
+			elseif Options.Mode == "Mouse" then
+				Entry.Score = Entry.Mouse
+			elseif Options.Mode == "Player" then
+				Entry.Score = Entry.World
+			else
+				Entry.Score = Entry.Mouse / MouseScale + Entry.World / PlayerScale
 			end
+			Least = math.min(Least, Entry.Score)
 		end
+
+		table.insert(Candidates, {
+			Player = Player,
+			Character = Character,
+			Entries = Entries,
+			Least = Least,
+			Rank = if Targeting.IsPreferred(Player, Character) then 1 else 0,
+		})
 	end
 
 	for _, Player in Players:GetPlayers() do
@@ -175,6 +183,31 @@ function Targeting.GetClosest(Options: Options): (Model?, BasePart?, number?)
 	if Options.Extra then
 		for _, Character in Options.Extra do
 			Consider(nil, Character)
+		end
+	end
+
+	-- best first: the filters cast rays (and search, for Manipulation), so they are only run until nobody left could win
+	table.sort(Candidates, function(A, B)
+		if A.Rank ~= B.Rank then return A.Rank > B.Rank end
+		return A.Least < B.Least
+	end)
+
+	for _, Candidate in Candidates do
+		if Candidate.Rank < BestRank or (Candidate.Rank == BestRank and Candidate.Least >= BestScore) then
+			break
+		end
+
+		local Player, Character = Candidate.Player, Candidate.Character
+
+		for _, Entry in Candidate.Entries do
+			if not Filters or PassesAll(Filters, Player, Character, Entry.Part) then
+				if Candidate.Rank > BestRank or Entry.Score < BestScore then
+					BestCharacter, BestPart, BestScore, BestRank = Character, Entry.Part, Entry.Score, Candidate.Rank
+				end
+
+				-- parts are sorted by mouse distance, the first one that passes is the closest
+				break
+			end
 		end
 	end
 

@@ -10,13 +10,13 @@ return function(self)
 
 	--@ esp
 	do
-		local Section = Tab:Section({ Name = "Player ESP", Icon = "user", Side = 1 })
+		local Section = Tab:Section({ Name = "ESP", Icon = "user", Side = 1 })
 
 		local Enabled = Section:Toggle({
 			Name = "Enabled",
 			Default = false,
 			KeybindName = "Player ESP",
-			Description = "Draws information over other players.",
+			Tooltip = "Draws information over other players.",
 			Flag = "Visuals/Players/Enabled",
 		})
 
@@ -26,7 +26,6 @@ return function(self)
 			Color = Color3.fromRGB(255, 255, 255),
 			Tooltip = "A box fitted to the body from every angle.",
 			Flag = "Visuals/Players/Boxes",
-			DependsOn = Enabled,
 		})
 		Boxes:Settings():Segmented({
 			Name = "Box Style",
@@ -43,7 +42,6 @@ return function(self)
 			Color = Color3.fromRGB(255, 255, 255),
 			Tooltip = "The player's name above the box.",
 			Flag = "Visuals/Players/Names",
-			DependsOn = Enabled,
 		})
 		Names:Settings():Segmented({
 			Name = "Name Source",
@@ -59,7 +57,6 @@ return function(self)
 			Color = Color3.fromRGB(255, 255, 255),
 			Tooltip = "Lines through the joints, following every animation.",
 			Flag = "Visuals/Players/Skeleton",
-			DependsOn = Enabled,
 		})
 		Section:Toggle({
 			Name = "Visible Color",
@@ -67,59 +64,50 @@ return function(self)
 			Color = Color3.fromRGB(90, 220, 120),
 			Tooltip = "Boxes and skeletons of enemies you have line of sight to use this color.",
 			Flag = "Visuals/Players/Visible",
-			DependsOn = Enabled,
 		})
-
-		Section:Divider({ Text = "Info", DependsOn = Enabled })
 		Section:Chips({
 			Name = "Info Lines",
 			Options = { "Distance", "Held Item", "Attachments", "Health Bar" },
 			Default = {},
 			Multi = true,
 			Flag = "Visuals/Players/Info",
-			DependsOn = Enabled,
 			Tooltip = "Attachments names the sight, barrel and underbarrel parts on their gun. Health Bar is exact for your squad. Others are estimated from the damage you dealt, as the server sends only squad health.",
 		})
 
-		Section:Divider({ Text = "Markers", DependsOn = Enabled })
+		Section:Divider({ Text = "Markers" })
 		Section:Toggle({
 			Name = "Head Dot",
 			Default = false,
 			Color = Color3.fromRGB(255, 255, 255),
 			Tooltip = "A circle on each head.",
 			Flag = "Visuals/Players/HeadDot",
-			DependsOn = Enabled,
 		})
 		Section:Toggle({
 			Name = "View Direction",
 			Default = false,
 			Color = Color3.fromRGB(255, 255, 255),
-			Description = "A line where each player is looking.",
+			Tooltip = "A line where each player is looking.",
 			Flag = "Visuals/Players/Look",
-			DependsOn = Enabled,
 		})
 		Section:Toggle({
 			Name = "Off-screen Arrows",
 			Default = false,
 			Color = Color3.fromRGB(255, 255, 255),
-			Description = "Arrows around the screen centre pointing at players you can't see.",
+			Tooltip = "Arrows around the screen centre pointing at players you can't see.",
 			Flag = "Visuals/Players/Arrows",
-			DependsOn = Enabled,
 		})
 		Section:Toggle({
 			Name = "Flags",
 			Default = false,
-			Description = "Words beside the box: aiming, crouching, running, swimming, climbing, sitting, flashlight and binoculars.",
+			Tooltip = "Words beside the box: aiming, crouching, running, swimming, climbing, sitting, flashlight and binoculars.",
 			Flag = "Visuals/Players/Flags",
-			DependsOn = Enabled,
 		})
 		Section:Toggle({
 			Name = "Aim Warning",
 			Default = false,
 			Color = Color3.fromRGB(255, 40, 40),
-			Description = "Marks an enemy who is zoomed in and looking at you, on their box, skeleton and arrow.",
+			Tooltip = "Marks an enemy who is zoomed in and looking at you, on their box, skeleton and arrow.",
 			Flag = "Visuals/Players/AimWarning",
-			DependsOn = Enabled,
 		})
 		Section:Toggle({
 			Name = "Snaplines",
@@ -127,13 +115,59 @@ return function(self)
 			Color = Color3.fromRGB(255, 255, 255),
 			Tooltip = "A line from the bottom of the screen to each player on it.",
 			Flag = "Visuals/Players/Snaplines",
-			DependsOn = Enabled,
+		})
+
+		Section:Toggle({ Name = "Mark Killer", Default = false, Color = Color3.fromRGB(255, 80, 80), Tooltip = "Puts YOUR KILLER over whoever killed you last, when they are on your screen.", Flag = "Visuals/Players/Killer" })
+
+		Section:Toggle({ Name = "Players On Map", Default = false, Tooltip = "Every player your game has loaded gets a marker with their name on the map. The markers are the game's own.", Flag = "Visuals/Players/Map" })
+	end
+
+	--@ chams
+	do
+		local Section = Tab:Section({ Name = "Chams", Icon = "smile", Side = 1 })
+
+		local Enabled = Section:Toggle({
+			Name = "Enabled",
+			Default = false,
+			KeybindName = "Player Chams",
+			Color = Color3.fromRGB(255, 80, 80),
+			Tooltip = "Colors every limb, with no limit on how many players.",
+			Flag = "Visuals/Chams/Enabled",
+		})
+		Section:Toggle({
+			Name = "Through Walls",
+			Default = true,
+			Tooltip = "Drawn on top of everything.",
+			Flag = "Visuals/Chams/Walls",
+		})
+		Section:Slider({
+			Name = "Fill",
+			Min = 0,
+			Max = 1,
+			Default = 0.5,
+			Decimals = 2,
+			Tooltip = "How solid the color is.",
+			Flag = "Visuals/Chams/Fill",
+		})
+		Section:Toggle({
+			Name = "Visible Color",
+			Default = false,
+			Color = Color3.fromRGB(90, 220, 120),
+			Tooltip = "Players you have line of sight to use this color.",
+			Flag = "Visuals/Chams/Visible",
+		})
+		Section:Segmented({
+			Name = "Effect",
+			Options = { "None", "Pulse", "Rainbow" },
+			Default = "None",
+			Tooltip = "Pulse breathes the fill, Rainbow cycles the colors.",
+			Flag = "Visuals/Chams/Effect",
 		})
 	end
 
 	--@ the look of every ESP
 	do
-		local Section = Tab:Section({ Name = "Style", Icon = "file", Side = 1, Collapsible = true, Description = "Also used by zombie, loot and vehicle ESP" })
+		local Section = Tab:Section({ Name = "Style", Icon = "file", Side = 1 })
 
 		Section:Segmented({
 			Name = "Font",
@@ -156,7 +190,7 @@ return function(self)
 
 	--@ preview and editor
 	do
-		local Section = Tab:Section({ Name = "Preview", Icon = "user", Side = 2, Collapsible = true, Description = "Drag text and the health bar around the box. Click a line to recolor it" })
+		local Section = Tab:Section({ Name = "Preview", Icon = "user", Side = 2 })
 
 		local function Part(Name)
 			return Base.Flags["Visuals/Players/" .. Name]
@@ -235,7 +269,7 @@ return function(self)
 
 	--@ filters
 	do
-		local Section = Tab:Section({ Name = "Filters", Icon = "search", Side = 2, Description = "Who the ESP and chams show" })
+		local Section = Tab:Section({ Name = "Filters", Icon = "search", Side = 2 })
 
 		Section:Chips({
 			Name = "Show",
@@ -257,62 +291,8 @@ return function(self)
 		Section:Colorpicker({
 			Name = "Squad Color",
 			Default = Color3.fromRGB(96, 200, 120),
-			Description = "Replaces every color for squad members.",
+			Tooltip = "Replaces every color for squad members.",
 			Flag = "Visuals/Players/SquadColor",
-		})
-	end
-
-	--@ map
-	do
-		local Section = Tab:Section({ Name = "Map", Icon = "globe", Side = 2 })
-
-		Section:Toggle({ Name = "Players On Map", Default = false, Description = "Every player your game has loaded gets a marker with their name on the map. The markers are the game's own.", Flag = "Visuals/Players/Map" })
-	end
-
-	--@ chams
-	do
-		local Section = Tab:Section({ Name = "Chams", Icon = "smile", Side = 2 })
-
-		local Enabled = Section:Toggle({
-			Name = "Enabled",
-			Default = false,
-			KeybindName = "Player Chams",
-			Color = Color3.fromRGB(255, 80, 80),
-			Description = "Colors every limb, with no limit on how many players.",
-			Flag = "Visuals/Chams/Enabled",
-		})
-		Section:Toggle({
-			Name = "Through Walls",
-			Default = true,
-			Tooltip = "Drawn on top of everything.",
-			Flag = "Visuals/Chams/Walls",
-			DependsOn = Enabled,
-		})
-		Section:Slider({
-			Name = "Fill",
-			Min = 0,
-			Max = 1,
-			Default = 0.5,
-			Decimals = 2,
-			Tooltip = "How solid the color is.",
-			Flag = "Visuals/Chams/Fill",
-			DependsOn = Enabled,
-		})
-		Section:Toggle({
-			Name = "Visible Color",
-			Default = false,
-			Color = Color3.fromRGB(90, 220, 120),
-			Description = "Players you have line of sight to use this color.",
-			Flag = "Visuals/Chams/Visible",
-			DependsOn = Enabled,
-		})
-		Section:Segmented({
-			Name = "Effect",
-			Options = { "None", "Pulse", "Rainbow" },
-			Default = "None",
-			Tooltip = "Pulse breathes the fill, Rainbow cycles the colors.",
-			Flag = "Visuals/Chams/Effect",
-			DependsOn = Enabled,
 		})
 	end
 end

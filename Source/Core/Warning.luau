@@ -36,6 +36,8 @@ function Warning.WaitForCharacter()
 
 		if Character then
 			Character:WaitForChild("HumanoidRootPart", 5)
+			-- it may have a root already and not be in the world yet, and the wait above then returns at once
+			task.wait(0.1)
 		else
 			LocalPlayer.CharacterAdded:Wait()
 		end

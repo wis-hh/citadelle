@@ -38,6 +38,7 @@ local function PickTarget()
 		FOV = States["Combat/Silent/FOV/Enabled"].Value and States["Combat/Silent/FOV/Radius"].Value or nil,
 		Extra = if Enabled["Include Zombies"] and Folder then Folder:GetChildren() else nil,
 		Mode = if Priority == "Near Crosshair" then "Mouse" elseif Priority == "Nearest" then "Player" else "Both",
+		Score = Game.PriorityScore(Priority),
 		Parts = { "HumanoidRootPart" },
 	})
 end
@@ -136,6 +137,11 @@ return function(self)
 	Tracker.Connection(RunService.Stepped:Connect(function()
 		-- only once per drawn frame, a second save would keep the aimed CFrame
 		if Saved or not States["Combat/Grenades/ThrowAim"].Value then
+			return
+		end
+
+		-- spectating or flying the camera: what it shows now is not the game's own view, and must not be saved as it
+		if Game.RealView or Game.SpectateTarget or Game.FreeCamActive then
 			return
 		end
 

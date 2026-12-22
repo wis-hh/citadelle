@@ -35,6 +35,19 @@ return function(self)
 	end
 
 	local Teleport = Handlers and Handlers["Teleport Sequence"]
+	local Teleporting = 0 -- the game's teleport is running: fly stands aside until it is done
+
+	-- the game's own teleport, which yields while the map loads at the far end
+	local function RunTeleport(...)
+		Teleporting += 1
+		local Results = table.pack(pcall(Teleport, ...))
+		Teleporting -= 1
+
+		if not Results[1] then
+			error(Results[2], 0)
+		end
+		return table.unpack(Results, 2, Results.n)
+	end
 	local LastPoint, DeathPoint, Pending, Moving = nil, nil, false, false
 	-- while a force kill is falling, where you are is not where you died, so the last position stops being updated
 	local Frozen = false
@@ -61,7 +74,7 @@ return function(self)
 				end
 			end
 
-			local Results = table.pack(Teleport(Origin, ...))
+			local Results = table.pack(RunTeleport(Origin, ...))
 
 			if Game.FlyResync then
 				Game.FlyResync()
@@ -89,8 +102,9 @@ return function(self)
 			if Value then
 				Rubberbanded = os.clock()
 
-				-- Fly may keep the game from locking you up (see the Fly section)
-				if Game.FlyRubberbanded and Game.FlyRubberbanded() then
+				-- While flying the game is not told: it would put away whatever you hold and lock your hands. Fly is put
+				-- back nowhere by this, it keeps its own position.
+				if Game.Flying and Game.Flying() then
 					return nil
 				end
 			end
@@ -124,7 +138,7 @@ return function(self)
 		Moving = true
 
 		-- origin, fast map loading, fade the screen: the same three things the server sends
-		local Ok, Error = pcall(Teleport, Point, true, true)
+		local Ok, Error = pcall(RunTeleport, Point, true, true)
 
 		Moving = false
 
@@ -145,9 +159,8 @@ return function(self)
 	-- What it did accept was hovering while it was told you had vaulted, so that is said over and over (SayVaulted).
 	-- A rubberband never slows you or lowers you.
 	-- Taking off from the ground too high or too fast gets you put back from the air by the server, and that fall kills (it
-	-- cost 9 health from about 60 st up, 50 from about 70 and a life from 400). Once you have been in the air for a little
-	-- while the server has accepted where you are and there is no such limit. This is only said in the menu: nothing here
-	-- holds you back (a version that climbed in steps and one that capped the height were both tried and taken out).
+	-- cost 9 health from about 60 st up, 50 from about 70 and a life from 400). Once you are up in the air and have been
+	-- falling there for a moment the server accepts where you are. Safe Takeoff (below) does that for you.
 	local LandSpeed = 24 -- how fast you are set down when fly is turned off in the air
 	local StandHeight = 3.2 -- the root's height above the floor when standing
 
@@ -159,6 +172,25 @@ return function(self)
 	local Virtual, VirtualRoot = nil, nil
 	local Killing = false -- a force kill is running (below): it needs the fall, so fly stands aside
 	local Sprinting = false
+
+	--// safe takeoff
+	-- Switched on while you stand on the ground, fly takes off with a vault, and until you have been TakeoffAt studs up,
+	-- falling, for Takeoff Wait seconds, it goes no faster than Takeoff Speed; from then on it is full speed. Switched on
+	-- in the air there is no takeoff. A fall of FallFor seconds starts flight by itself.
+	local FallFor = 2
+	local TakeoffAt = 50
+	local AdriftSince = nil
+	local Carry = 0 -- the fall you were in when flight took over, braked rather than stopped dead
+	local MayStart = true -- false from turning fly off until you have been on your feet again
+	local Up = false -- the takeoff is over
+	local HeldSince = nil -- since when you have been falling up there
+	local Counted = false -- the takeoff has been announced
+
+	local function Adrift(Character)
+		local State = Character.Humanoid:GetState()
+		return State == Enum.HumanoidStateType.Freefall or State == Enum.HumanoidStateType.Ragdoll
+			or State == Enum.HumanoidStateType.FallingDown
+	end
 
 	-- studs from the ground under your root part and the point there, huge and nil when there is none
 	local function Below(Character, From)
@@ -212,7 +244,7 @@ return function(self)
 
 	-- the humanoid switches itself to landed or running during a physics step near the ground, after it was told to fall:
 	-- while flying every other state is off, so it can only be falling or ragdolled
-	local Locked, Before = nil, {} -- the humanoid, and what its states were
+	local Locked, LockedState, Before = nil, nil, {} -- the humanoid, the state it is held in, and what its states were
 
 	local function Unlock()
 		if not Locked then
@@ -222,27 +254,33 @@ return function(self)
 		for State, Enabled in Before do
 			pcall(Locked.SetStateEnabled, Locked, State, Enabled)
 		end
-		Locked, Before = nil, {}
+		Locked, LockedState, Before = nil, nil, {}
 	end
 
-	local function Lock(Humanoid)
-		if Locked == Humanoid then
+	local function Lock(Humanoid, Held)
+		if Locked == Humanoid and LockedState == Held then
 			return
 		end
 		Unlock()
-		Locked = Humanoid
+		Locked, LockedState = Humanoid, Held
 
 		local Kept = {
-			[Enum.HumanoidStateType.Freefall] = true,
-			[Enum.HumanoidStateType.Ragdoll] = true,
+			[Held] = true,
 			[Enum.HumanoidStateType.Dead] = true,
 			[Enum.HumanoidStateType.None] = true,
 		}
+		-- falling or ragdolled: both stay possible, as the two the server takes while you are flying
+		if Held == Enum.HumanoidStateType.Freefall or Held == Enum.HumanoidStateType.Ragdoll then
+			Kept[Enum.HumanoidStateType.Freefall] = true
+			Kept[Enum.HumanoidStateType.Ragdoll] = true
+		end
 
 		for _, State in Enum.HumanoidStateType:GetEnumItems() do
-			if not Kept[State] then
+			-- the held state is switched on even where the game had it off (climbing, swimming)
+			local Wanted = Kept[State] == true
+			if not Wanted or State == Held then
 				Before[State] = Humanoid:GetStateEnabled(State)
-				Humanoid:SetStateEnabled(State, false)
+				Humanoid:SetStateEnabled(State, Wanted)
 			end
 		end
 	end
@@ -251,7 +289,7 @@ return function(self)
 	local function Place(Character, Position, State, Delta)
 		local Humanoid, Root = Character.Humanoid, Character.RootPart
 
-		Lock(Humanoid)
+		Lock(Humanoid, State)
 		if Humanoid:GetState() ~= State then
 			Humanoid:ChangeState(State)
 		end
@@ -289,6 +327,20 @@ return function(self)
 		SendVault(Character, Character.RootPart.CFrame, 0)
 	end
 
+	-- leaving the ground is done as the game does a low vault: its animation, and its message with you upright
+	local function VaultOff(Character)
+		local Root = Character.RootPart
+		local Look = Root.CFrame.LookVector * Vector3.new(1, 0, 1)
+		local Start = if Look.Magnitude > 0.01 then CFrame.lookAt(Root.Position, Root.Position + Look) else Root.CFrame
+
+		pcall(function()
+			Character.Animator:RunAction("Vault", false, 1)
+		end)
+
+		VaultedAt = os.clock()
+		SendVault(Character, Start, 0)
+	end
+
 	-- The humanoid is held falling, but the game works its own move state out from a ray to the ground: close to a floor
 	-- it still calls you walking or running. While flying it is told there is no ground, so it says falling at any height.
 	-- The speed that goes with the state (the second value it returns) is left as the game has it.
@@ -321,19 +373,51 @@ return function(self)
 		local Root = Character and Character.RootPart
 		local Wanted = States["Misc/Fly/Enabled"].Value
 
+		if Teleporting > 0 then
+			Virtual, AdriftSince = nil, nil
+			return
+		end
+
 		if Killing or not Root or not Root.Parent or Character.Health:Get() <= 0
 			or Character.Sitting or Character.Vehicle or Character.Climbing
 		then
 			Flying, Landing = false, false
 			Virtual = nil
+			AdriftSince, HeldSince, Carry, MayStart, Up = nil, nil, 0, true, false
 			Unlock()
 			return
 		end
 
+		local Safe = States["Misc/Fly/SafeTakeoff"].Value
+		if not Adrift(Character) then
+			AdriftSince = nil
+			if not Flying and not Landing then
+				MayStart = true
+			end
+		elseif Character.Humanoid:GetState() == Enum.HumanoidStateType.Freefall and Root.AssemblyLinearVelocity.Y > 1 then
+			-- in the falling state but going up (Spider climbing, a jump) is not falling
+			AdriftSince = nil
+		else
+			AdriftSince = AdriftSince or os.clock()
+		end
+		local Fallen = AdriftSince ~= nil and os.clock() - AdriftSince >= FallFor
+
+		-- falling long enough with fly off: it starts by itself
+		if Safe and Fallen and MayStart and not Wanted and not Flying and not Landing then
+			Carry = math.min(Root.AssemblyLinearVelocity.Y, 0)
+			States["Misc/Fly/Enabled"]:Set(true)
+			Wanted = true
+			Base.Notify("Safe takeoff: you were falling, so flight has started.", "info")
+		end
+
 		if Wanted then
+			if not Flying then
+				Up, HeldSince, Counted = false, nil, false
+			end
 			Flying, Landing = true, false
 		elseif Flying then
-			Flying, Landing = false, true
+			Flying, Landing, MayStart = false, true, false
+			Carry = 0
 		end
 
 		if not Flying and not Landing then
@@ -389,12 +473,51 @@ return function(self)
 			Move = Move.Unit * Speed
 		end
 
-		local Ceiling = States["Misc/Fly/Height"].Value
+		if Flying and Safe and not Up and not Counted then
+			Counted = true
 
-		if Landing or Height > Ceiling + 1 then
+			-- there is only something to take off from on your feet: switched on in the air (off and on again in flight,
+			-- or by a fall) it is full speed at once
+			if Height > StandHeight + 3 or Adrift(Character) then
+				Up = true
+			else
+				Base.Notify("Safe takeoff: speed is limited until you are up.", "info")
+				VaultOff(Character)
+			end
+		end
+
+		if Flying and Safe and not Up then
+			local Limit = States["Misc/Fly/TakeoffSpeed"].Value
+			if Move.Magnitude > Limit then
+				Move = Move.Unit * Limit
+			end
+
+			-- only time spent falling up there counts
+			if Height < TakeoffAt - 0.5 or not Adrift(Character) then
+				HeldSince = nil
+			else
+				HeldSince = HeldSince or os.clock()
+
+				if os.clock() - HeldSince >= States["Misc/Fly/TakeoffWait"].Value then
+					Up = true
+					Base.Notify("Safe takeoff done: full speed.", "check")
+				end
+			end
+		end
+
+		-- the fall flight took over from is braked, not stopped dead
+		if Flying and Carry < 0 then
+			Carry = if Height <= StandHeight + 3 then 0 else math.min(Carry * (1 - math.min(Delta * 3, 1)), 0)
+			Carry = if Carry > -1 then 0 else Carry
+			-- no further in one step than the floor, however long the frame was
+			if Delta > 0 then
+				Carry = math.max(Carry, -math.max(Height - StandHeight, 0) / Delta)
+			end
+			Move += Vector3.yAxis * Carry
+		end
+
+		if Landing then
 			Move = Vector3.new(Move.X, -LandSpeed, Move.Z)
-		elseif Height > Ceiling - 1 and Move.Y > 0 then
-			Move = Vector3.new(Move.X, 0, Move.Z)
 		end
 
 		-- moving faster than a walk is reported as sprinting (the report is read from this field)
@@ -419,7 +542,8 @@ return function(self)
 	-- before the camera and the game's character step read the root part (they are at 10 and 20): if the server moved it
 	-- since fly last did, it is put back on the fly position
 	RunService:BindToRenderStep("Citadelle Fly Pin", 1, function()
-		if not Virtual or not (Flying or Landing) then
+		-- not while a force kill has you, nor the game is moving you somewhere
+		if Killing or Teleporting > 0 or not Virtual or not (Flying or Landing) then
 			return
 		end
 
@@ -442,30 +566,28 @@ return function(self)
 		Fly(Delta)
 	end))
 
-	-- true when the game should not be told about this rubberband
-	Game.FlyRubberbanded = function()
-		if not Flying and not Landing then
-			return false
-		end
-
-		return States["Misc/Fly/IgnoreRubberband"].Value
-	end
-
 	-- whether fly is holding you off the ground (Actions.luau: that fall must not cancel what you are using)
 	Game.Flying = function()
 		return Flying or Landing
 	end
 
 	Base.OnCleanup(function()
+		if Sprinting then
+			-- fly had you reported as running
+			local Current = Game.Classes.Players.get()
+			if Current and Current.Character then
+				Current.Character.RunningInput = false
+			end
+		end
 		Flying, Landing = false, false
 		Unlock()
 		pcall(RunService.UnbindFromRenderStep, RunService, "Citadelle Fly Pin")
-		Game.FlyRubberbanded, Game.Flying, Game.FlyResync = nil, nil, nil
+		Game.Flying, Game.FlyResync = nil, nil
 		end)
 
 	--// Force kill
-	-- The client has no request to die: health is the server's, and nothing in the game's client asks for a death. What
-	-- the client can do is a long fall, which the server judges the way it judges any fall (the game's own fall handling
+	-- Health is the server's. The game can ask it to reset your character (Roblox's Reset button), which is not used here,
+	-- on purpose. What the client can do is a long fall, which the server judges the way it judges any fall (the game's own fall handling
 	-- in Classes/Characters.lua only plays an animation). So the character is moved straight up and let go with a push
 	-- down, with the start of the fall set at the new height as the game does when you leave the ground.
 	-- The server does not always take it: it may rubberband the move, or the landing is not counted. So a try is watched
@@ -626,7 +748,7 @@ return function(self)
 
 	-- Every vehicle in the world, each with a label of its own that stays with it (Humvee 1, Humvee 2, ...), so a choice
 	-- made in the menu is still the same vehicle when the list is read again. Sorted by label.
-	local Labels = setmetatable({}, { __mode = "k" })
+	local Labels = {} -- not weak, or a number is handed to another vehicle; the gone ones are dropped below
 
 	local function VehicleList()
 		local Folder = workspace:FindFirstChild("Vehicles")
@@ -634,6 +756,12 @@ return function(self)
 
 		if not Folder then
 			return List
+		end
+
+		for Model in Labels do
+			if not Model.Parent then
+				Labels[Model] = nil
+			end
 		end
 
 		for _, Model in Folder:GetChildren() do
@@ -757,10 +885,30 @@ return function(self)
 		end
 	end))
 
+	-- A new character is let go only once there is floor within 10 studs under it: the game waits for one
+	-- (Classes/Characters.lua waitForGround, the same cast as here), for 30 seconds, and lets go wherever it is. A death in
+	-- the air, flying, is no such place: going back to it left you waiting there, then falling to your death, and going
+	-- back to that. So such a death counts on the floor under it, and one with no floor to be found is not gone back to.
+	local function OnFloor(Point)
+		local Map = workspace:FindFirstChild("Map")
+		local Ok, Hit, Floor = pcall(function()
+			local Down = Ray.new(Point, Vector3.new(0, -5000, 0))
+			return Game.Libraries.Raycasting:CastWithWhiteList(Down, { Map.Elements, Map.Terrain })
+		end)
+
+		if not Ok or not Hit then
+			return nil
+		end
+
+		-- close to it already (standing, sitting, a jump): left as it is
+		return if Point.Y - Floor.Y <= 8 then Point else Floor + Vector3.new(0, 3, 0)
+	end
+
 	Tracker.Connection(Player.CharacterRemoving:Connect(function(Character)
 		-- removed with no health left is a death, anything else (leaving the game, going to the menu) is not
 		if LastPoint and Character.Health and Character.Health:Get() <= 0 then
-			DeathPoint, Pending = LastPoint, true
+			DeathPoint = OnFloor(LastPoint)
+			Pending = DeathPoint ~= nil
 
 			-- where the next spawn should land, given to the game's own spawn (the "Spawn" case of World.Set in
 			-- Hooks.luau) so it never stands at the server's spawn first. Looked up when it is used, a player moves.
@@ -769,7 +917,7 @@ return function(self)
 
 			if Goal then
 				Game.SpawnDestination = Goal.Where
-			elseif States["Misc/Respawn/Enabled"].Value then
+			elseif States["Misc/Respawn/Enabled"].Value and Back then
 				Game.SpawnDestination = function()
 					return Back + Vector3.new(0, 1, 0)
 				end
