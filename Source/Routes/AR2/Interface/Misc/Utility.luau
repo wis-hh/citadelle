@@ -74,6 +74,50 @@ return function(self)
 		Section:Slider({ Name = "Interval", Min = 1, Max = 15, Default = 4, Suffix = "s", Flag = "Combat/Ping/Interval" })
 	end
 
+	--@ privacy
+	do
+		local Section = Tab:Section({ Name = "Privacy", Icon = "user", Side = 1 })
+
+		local Hide = Section:Toggle({
+			Name = "Hide Name",
+			Default = false,
+			Tooltip = "Swaps your name in the game's and Roblox's menus, chat and player list. Only on your screen: everyone else still sees the real one.",
+			Flag = "Misc/Privacy",
+		})
+		Hide:Settings():Toggle({
+			Name = "Hide Avatar",
+			Default = true,
+			Tooltip = "Blanks your profile picture in the menus too. Your character looks the same.",
+			Flag = "Misc/Privacy/Avatar",
+		})
+		Section:Textbox({
+			Name = "Shown As",
+			Placeholder = "Player",
+			Default = "Player",
+			Tooltip = "The name shown in place of yours.",
+			Flag = "Misc/Privacy/Name",
+		})
+
+		local Others = Section:Toggle({
+			Name = "Hide Other Names",
+			Default = false,
+			Tooltip = "Everyone else shows as Player 1, Player 2 and so on, on your screen only. ESP and this menu too.",
+			Flag = "Misc/Privacy/Others",
+		})
+		Others:Settings():Toggle({
+			Name = "Hide Their Avatars",
+			Default = true,
+			Tooltip = "Blanks their profile pictures in the menus too.",
+			Flag = "Misc/Privacy/Faces",
+		})
+		Section:Toggle({
+			Name = "Hide Server Name",
+			Default = false,
+			Tooltip = "Hides this server's name, ID and location on your screen, so a video or stream does not give it away.",
+			Flag = "Misc/Privacy/Server",
+		})
+	end
+
 	--@ staff
 	do
 		local Section = Tab:Section({ Name = "Staff", Icon = "user", Side = 1 })

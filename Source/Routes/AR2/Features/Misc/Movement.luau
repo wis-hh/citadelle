@@ -810,7 +810,7 @@ return function(self)
 			end
 
 			Visit = {
-				Name = Target.DisplayName,
+				Name = Game.ShownName(Target, true),
 				Gone = "They are not in the server anymore.",
 				Where = function()
 					local Root = Target.Parent == Players and Target.Character and Target.Character:FindFirstChild("HumanoidRootPart")

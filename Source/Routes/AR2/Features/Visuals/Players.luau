@@ -832,7 +832,7 @@ return function(self)
 
 		if Settings.Names then
 			local Name = if Dead then "Corpse"
-				elseif Entry.Player then (if Settings.DisplayName then Entry.Player.DisplayName else Entry.Player.Name)
+				elseif Entry.Player then Game.ShownName(Entry.Player, Settings.DisplayName)
 				else Model.Name
 
 			local Color, Opacity = Pick(Squad, Settings, Settings.NameColor, Settings.NameOpacity)

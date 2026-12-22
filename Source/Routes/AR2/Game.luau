@@ -31,6 +31,11 @@ function Game.MuzzleSpeed(Gun): number
 	return (Gun.FireConfig.MuzzleVelocity or 0) * Game.Configs.Globals.MuzzleVelocityMod
 end
 
+-- what to call a player on screen. Features/Misc/Privacy.luau swaps this while other names are hidden.
+function Game.ShownName(Player, Display: boolean?): string
+	return if Display then Player.DisplayName else Player.Name
+end
+
 Game.Checks = {
 	["Visible Only"] = function(Player, Character, Part)
 		return Targeting.IsVisible(Player, Character, Part)

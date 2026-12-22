@@ -79,6 +79,7 @@ return function(self)
 
 		Section:Toggle({ Name = "Deployables", Default = false, Color = Color3.fromRGB(255, 140, 90), Tooltip = "Tents, traps, barricades and storage.", Flag = "World/Deployables" })
 		Section:Toggle({ Name = "Corpses", Default = false, Color = Color3.fromRGB(200, 120, 255), Tooltip = "Marks bodies, within Max Distance on the Loot tab.", Flag = "World/Corpses" })
+		Section:Toggle({ Name = "Reveal Map", Default = false, Tooltip = "Clears the fog on the map and shows every place name. Only does something on servers where the map has fog.", Flag = "World/RevealMap" })
 	end
 
 	--@ event finder

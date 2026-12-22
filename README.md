@@ -47,7 +47,7 @@
 
 - Player ESP with skeletons, chams, off-screen arrows, flags and an editable preview
 - Zombie ESP with its own preview, loot and vehicle ESP, loot filters, and players on the map
-- Event Finder
+- Event Finder and Reveal Map
 - Fullbright, fog, sky, clouds and color controls
 - Field of view, zoom and screen effect removals
 - Costume, body and weapon cosmetics
@@ -67,6 +67,7 @@
 ### 🛠️ Utility and menu
 
 - Join, staff, nearby player and low health alerts
+- Streamer options: hide your name, other players' names, avatars and the server name on your own screen
 - Auto Ping and a watermark
 - 21 themes and saved configs
 
