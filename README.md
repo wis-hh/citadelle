@@ -37,8 +37,8 @@
 - Ragebot, silent aim, camera aim, trigger bot and autoshoot
 - Target selection with checks, hit chance, a whitelist, marked targets and a target card
 - Hitbox expander
-- No Recoil, No Spread, Instant Hit, Wallbang, Manipulation and All Fire Modes
-- Instant and auto reload, keep firing, auto fill magazines and grab ground ammo
+- No Recoil, No Spread, No Sway, Instant Hit, Wallbang, Manipulation and All Fire Modes
+- Instant and auto reload, switching guns when empty, keep firing, auto fill magazines and grab ground ammo
 - Grenade throw aim
 - Bullet tracers, hit sounds, hit notifications and a shot log
 - Custom crosshair
@@ -47,7 +47,7 @@
 ### 👁️ Visuals
 
 - Player ESP with skeletons, chams, off-screen arrows, flags and an editable preview
-- Zombie ESP with its own preview, loot and vehicle ESP, loot filters, and players on the map
+- Zombie ESP with its own preview, loot and vehicle ESP, loot filters, players on the map and a marker on whoever killed you
 - Event Finder and Reveal Map
 - Fullbright, fog, sky, clouds and color controls
 - Field of view, zoom and screen effect removals
@@ -64,10 +64,11 @@
 
 - Vehicle fly, handling and tire damage protection
 - Auto Loot, auto consume and instant interact
+- Organize Inventory and Drop Everything
 
 ### 🛠️ Utility and menu
 
-- Join, staff, nearby player and low health alerts
+- Join, staff, nearby player, low health and shot-at warnings
 - Streamer options: hide your name, other players' names, avatars and the server name on your own screen
 - Auto Ping and a watermark
 - 21 themes and saved configs

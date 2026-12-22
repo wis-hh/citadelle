@@ -52,6 +52,13 @@ return function(self)
 		Section:Toggle({ Name = "No Inventory Blur", Default = false, Tooltip = "Keeps the world sharp behind the inventory.", Flag = "Misc/Interact/NoBlur" })
 
 		Section:Button({
+			Name = "Organize Inventory",
+			Callback = function()
+				Game.Inventory.Organize()
+			end,
+		})
+
+		Section:Button({
 			Name = "Drop Everything",
 			Confirm = "Drop all items?",
 			Callback = function()

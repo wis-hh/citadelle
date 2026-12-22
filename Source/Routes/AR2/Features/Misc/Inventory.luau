@@ -4,6 +4,7 @@ local CollectionService = game:GetService("CollectionService")
 local Base = require("@core/Base")
 local Tracker = require("@core/Tracker")
 local Hooks = require("@core/Hooks")
+local Packing = require("@core/Packing")
 local Game = require("@routes/AR2/Game")
 local States = Base.Flags
 
@@ -552,35 +553,235 @@ return function(self)
 		end
 	end)
 
-	--@ dump all: drops everything in your carried containers with the game's own "Drop" request, one every 0.2s
-	local function Request(Inventory, ...)
-		pcall(Inventory.Request, Inventory, ...)
+	--@ drop everything and organize: both send the game's own requests all at once and then wait for the answers
+	-- Inventory:Request returns as soon as the request is sent, and the server answers each by number, in the order they
+	-- were sent, through RequestFinished
+	local Busy = false
+
+	-- how many of these the server agreed to
+	local function SendAll(Inventory, Requests)
+		local Waiting, Sent, Answered, Agreed = {}, 0, 0, 0
+		local Connection = Inventory.RequestFinished:Connect(function(Number, Success)
+			if Waiting[Number] then
+				Waiting[Number] = nil
+				Answered += 1
+				if Success then
+					Agreed += 1
+				end
+			end
+		end)
+
+		for _, Request in Requests do
+			local Ok, Number = pcall(Inventory.Request, Inventory, table.unpack(Request))
+			if Ok and Number then
+				Waiting[Number] = true
+				Sent += 1
+			end
+		end
+
+		local Until = os.clock() + 5
+		while Answered < Sent and os.clock() < Until do
+			task.wait(0.05)
+		end
+
+		pcall(Connection.Disconnect, Connection)
+		return Agreed
 	end
 
-	function Actions.DumpAll()
-		local _, Inventory = GetInventory()
+	-- one of these at a time, on a thread of its own
+	local function Run(Work)
+		if Busy then
+			return
+		end
 
+		local _, Inventory = GetInventory()
 		if not Inventory then
 			return
 		end
 
+		Busy = true
 		task.spawn(function()
+			local Ok, Error = pcall(Work, Inventory)
+			Busy = false
+
+			if not Ok then
+				warn(`[Citadelle] inventory: {Error}`)
+			end
+		end)
+	end
+
+	function Actions.DumpAll()
+		Run(function(Inventory)
 			local Dropped = 0
 
-			for _, Container in table.clone(Inventory.Containers) do
-				if Container.IsCarried then
-					for _, Item in table.clone(Container.Occupants) do
-						-- worn bags are equipment, not occupants, so they stay on you
-						if not Item.Destroyed then
-							Request(Inventory, "Drop", Item.Id, Item.Rotated)
-							Dropped += 1
-							task.wait(0.2)
+			-- again for what is left, in case the server turned some away for coming too fast
+			for _ = 1, 3 do
+				local Requests = {}
+
+				for _, Container in Inventory.Containers do
+					if Container.IsCarried then
+						for _, Item in Container.Occupants do
+							-- worn bags are equipment, not occupants, so they stay on you
+							if not Item.Destroyed then
+								table.insert(Requests, { "Drop", Item.Id, Item.Rotated })
+							end
 						end
 					end
 				end
+
+				if #Requests == 0 then
+					break
+				end
+
+				local Agreed = SendAll(Inventory, Requests)
+				Dropped += Agreed
+
+				if Agreed == 0 then
+					break
+				end
+
+				task.wait(0.3)
 			end
 
 			Notify(Dropped .. " items dropped", "check")
+		end)
+	end
+
+	-- the carried grids and what is in them, in the shape Core/Packing works with
+	local function Snapshot(Inventory)
+		local Model = Game.Libraries.InventoryModel
+		local Containers, Items = {}, {}
+
+		for _, Container in Inventory.Containers do
+			-- the ground and searched containers are not yours, and a bag stored inside another cannot be moved into
+			if not Container.IsCarried or Container.IsGround or not Model.isOpen(Container) then
+				continue
+			end
+
+			table.insert(Containers, { Id = Container.Id, Width = Container.Size[1], Height = Container.Size[2] })
+
+			for _, Item in Container.Occupants do
+				if not Item.Destroyed and Item.GridPosition and Item.GridSize then
+					table.insert(Items, {
+						Id = Item.Id,
+						Name = tostring(Item.Name),
+						Group = `{Item.Type}/{Item.SubType}`,
+						Width = Item.GridSize[1],
+						Height = Item.GridSize[2],
+						Rotated = Item.Rotated == true,
+						CanTurn = Item.IconRotationDirection ~= 0,
+						-- the game does not let a bag with things in it, or something carried by hand, be moved
+						Fixed = Model.hasContents(Item) == true or Model.isHandCarried(Item) == true,
+						Container = Container.Id,
+						X = Item.GridPosition[1],
+						Y = Item.GridPosition[2],
+					})
+				end
+			end
+		end
+
+		return Containers, Items
+	end
+
+	-- Part stacks of loose rounds poured together, as dragging one onto another does ("Craft"), fullest first. The
+	-- number of stacks emptied.
+	local function Stack(Inventory)
+		local Kinds = {}
+
+		for _, Container in Inventory.Containers do
+			if Container.IsCarried and not Container.IsGround then
+				for _, Item in Container.Occupants do
+					local Amount, Capacity = tonumber(Item.Amount), tonumber(Item.Capacity)
+
+					if not Item.Destroyed and Item.Type == "Ammo" and Item.SubType ~= "Magazine"
+						and Amount and Capacity and Amount > 0 and Amount < Capacity
+					then
+						Kinds[Item.Name] = Kinds[Item.Name] or {}
+						table.insert(Kinds[Item.Name], { Id = Item.Id, Amount = Amount, Capacity = Capacity })
+					end
+				end
+			end
+		end
+
+		local Requests, Emptied = {}, 0
+
+		for _, Stacks in Kinds do
+			table.sort(Stacks, function(A, B)
+				return A.Amount > B.Amount
+			end)
+
+			local Into, From = 1, #Stacks
+			while Into < From do
+				local Base, Other = Stacks[Into], Stacks[From]
+				local Poured = math.min(Base.Capacity - Base.Amount, Other.Amount)
+
+				table.insert(Requests, { "Craft", Base.Id, Other.Id })
+				Base.Amount += Poured
+				Other.Amount -= Poured
+
+				if Other.Amount <= 0 then
+					From -= 1
+					Emptied += 1
+				end
+				if Base.Amount >= Base.Capacity then
+					Into += 1
+				end
+			end
+		end
+
+		if #Requests > 0 then
+			SendAll(Inventory, Requests)
+			task.wait(0.2)
+		end
+
+		return Emptied
+	end
+
+	--@ organize: stacks part boxes of rounds, then lays everything you carry out again, biggest first and like with
+	-- like, leaving the largest empty space it can
+	function Actions.Organize()
+		Run(function(Inventory)
+			local Character = GetCharacter()
+			if not Character or Character.UsingItem ~= false then
+				Notify("Finish using your item first.", "info")
+				return
+			end
+
+			local Stacked = Stack(Inventory)
+			local Total = 0
+
+			-- planned again from what is really there if the server turns a move down
+			for _ = 1, 3 do
+				local Containers, Items = Snapshot(Inventory)
+				local Moves, Full = Packing.Plan(Containers, Items)
+
+				if #Moves == 0 then
+					if Full and Total == 0 then
+						Notify("Too full to rearrange. Drop something and try again.", "info")
+						return
+					end
+					break
+				end
+
+				local Requests = {}
+				for _, Move in Moves do
+					table.insert(Requests, { "Move", Move.Id, Move.Container, { Move.X, Move.Y }, Move.Rotated })
+				end
+
+				local Agreed = SendAll(Inventory, Requests)
+				Total += Agreed
+
+				if Agreed == #Requests then
+					break
+				end
+
+				task.wait(0.3)
+			end
+
+			Notify(
+				if Total == 0 and Stacked == 0 then "Your inventory is already organized." else "Inventory organized.",
+				"check"
+			)
 		end)
 	end
 
