@@ -35,7 +35,7 @@ return function(self)
 			Name = "Enabled",
 			Default = false,
 			KeybindName = "Ragebot",
-			Tooltip = "Targets anyone in range, on screen or not. Range, team check and zombies come from the Targets tab, wall and bullet options from the Weapons tab.",
+			Tooltip = "Targets anyone in range, on screen or not, and only bones a shot gets to with nothing in the way. Range, team check and zombies come from the Targets tab.",
 			Flag = "Combat/Rage/Enabled",
 		})
 
@@ -46,18 +46,14 @@ return function(self)
 			Flag = "Combat/Rage/Fire",
 		})
 
-		Section:Toggle({
-			Name = "Visible Only",
-			Default = true,
-			Tooltip = "Only targets what a shot from you can reach: in the open, through walls with Wallbang, or round cover with Manipulation (both under Weapons). Off: when nobody can be reached, aims at someone anyway.",
-			Flag = "Combat/Rage/Visible",
-		})
-
-		Section:Toggle({
-			Name = "Auto Penetration",
-			Default = false,
-			Tooltip = "Ragebot shots pass through what is in the way of the target. Weapons > Wallbang does it for every shot.",
-			Flag = "Combat/Rage/Wallbang",
+		Section:Slider({
+			Name = "Hit Chance",
+			Min = 0,
+			Max = 100,
+			Default = 30,
+			Suffix = "%",
+			Tooltip = "Holds auto fire until your spread gives at least this chance of hitting the bone. Lower it to shoot sooner, 0 fires at anything showing.",
+			Flag = "Combat/Rage/HitChance",
 		})
 
 		Section:Toggle({
@@ -171,7 +167,7 @@ return function(self)
 			Name = "Shoot From Inventory",
 			Default = false,
 			KeybindName = "Shoot From Inventory",
-			Tooltip = "With no gun in your hands, the fire button shoots a gun you carry without taking it out. A melee weapon still swings. The server may refuse these shots.",
+			Tooltip = "Shoot a gun you carry without taking it out, while your hands hold no gun. The ragebot does it too, and Auto Reload reloads it where it is.",
 			Warning = true,
 			Flag = "Combat/Guns/FromInventory",
 		})
@@ -355,12 +351,13 @@ return function(self)
 	do
 		local Section = RageTab:Section({ Name = "Selection", Icon = "search", Side = 2 })
 
-		Section:Segmented({
-			Name = "Hit Part",
-			Options = { "Head", "Torso", "Legs", "Auto" },
-			Default = "Auto",
-			Tooltip = "Auto takes the head, then the body, then limbs, whichever can be hit.",
-			Flag = "Combat/Rage/Part",
+		Section:Chips({
+			Name = "Hitboxes",
+			Options = { "Head", "Torso", "Arms", "Legs" },
+			Default = { "Head", "Torso", "Arms", "Legs" },
+			Multi = true,
+			Tooltip = "The bones it may shoot. Each is checked on its own, head first, then body, then limbs, and only one with nothing in the way is taken.",
+			Flag = "Combat/Rage/Bones",
 		})
 
 		Section:Dropdown({

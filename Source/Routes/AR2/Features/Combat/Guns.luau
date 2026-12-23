@@ -273,7 +273,7 @@ return function(self)
 		end
 	end))
 
-	--@ shoot from inventory: the fire button shoots a gun you carry while your hands hold no gun
+	--@ shoot from inventory: the fire button, or the ragebot, shoots a gun you carry while your hands hold no gun
 	-- The shot is the game's own (Libraries/Bullets.Fire, so the other gun features apply to it), aimed at the middle
 	-- of the screen as a hip shot. The gun stays where it is on your side. The server is told it is in your hands
 	-- ("Character Equip Item", the message taking it out sends) before the shot, and what you really hold again once you
@@ -282,6 +282,14 @@ return function(self)
 	local GiveBackAfter = 1.5 -- seconds without a shot, long enough for the last bullets to land and be reported
 	local Borrowed = nil -- { Character, Gun, Held, Until }: the gun the server thinks you hold
 	local Shooting = false
+	local ShotAt = -math.huge -- when a shot from the inventory was last fired
+	local ReloadWaits = 0.5 -- seconds without a shot before a dry gun is reloaded, while another has rounds
+
+	local Reloading = nil -- { Gun, Callback, Frames, Length, Time, Index, Loops, LoopStart, LoopIndex }
+	local ReloadedAt = -math.huge
+	local Dry = {} -- guns that ran out from the inventory and want reloading
+	local Tries = {} -- gun -> reloads asked for since it last had rounds
+	local NextReload = 0
 
 	local function Rounds(Gun)
 		if Gun.FireConfig.InternalMag and (Gun.WorkingAmount or 0) >= 1 then
@@ -297,31 +305,120 @@ return function(self)
 		return nil, 0
 	end
 
-	local function Usable(Item)
-		return Item ~= nil and Item.Type == "Firearm" and Item.CanEquipInHands ~= false and Item.FireConfig ~= nil
-			and Rounds(Item) ~= nil
+	--// The fire mode you chose, and the gun you had out last
+	-- The game keeps the mode on the gun and only two things of its own write it: making the gun, and your mode key.
+	-- Anything else is an update from the server, which can put it back to the gun's default. What you chose is
+	-- remembered: shots from the inventory use it, and it is set again when you take the gun out.
+	local Chosen = {} -- gun id -> fire mode
+	local Holding, LastHeld = nil, nil -- the gun in your hands now, and the id of the last one that was
+
+	-- the modes Gun really has, or any of them with All Fire Modes on
+	local function HasMode(Gun, Mode)
+		if States["Combat/Guns/AllFireModes"].Value then
+			return true
+		end
+
+		local Changed = Original and Original[Gun] -- still carrying All Fire Modes' list
+		local Modes = if Changed then Changed.Modes else Gun.FireModes
+		return Modes == nil or table.find(Modes, Mode) ~= nil
 	end
 
-	-- the primary first, then the secondary, then any other gun in a slot
-	local function CarriedGun(Character)
+	local function ModeOf(Gun)
+		local Mode = Chosen[Gun.Id]
+		return if Mode and HasMode(Gun, Mode) then Mode else Gun.FireMode
+	end
+
+	Tracker.Connection(RunService.Heartbeat:Connect(function()
+		local Current = Game.Classes.Players.get()
+		local Character = Current and Current.Character
+		local Item = Character and Character.EquippedItem
+
+		if not (Item and Item.Type == "Firearm") then
+			Holding = nil
+			return
+		end
+
+		if Item ~= Holding then
+			Holding, LastHeld = Item, Item.Id
+
+			-- taken out again: back to what you had it on, said to the server as the mode key says it
+			local Mode = Chosen[Item.Id]
+			if Mode and Item.FireMode ~= Mode and HasMode(Item, Mode) then
+				Item.FireMode = Mode
+				Game.Libraries.Network:Send("Change Firemode", Item.Id, Mode)
+			end
+		end
+
+		-- a mode the gun falls back to with no key pressed is not one you chose
+		if Chosen[Item.Id] == nil or Item.FireMode ~= Item.DefaultFireMode then
+			Chosen[Item.Id] = Item.FireMode
+		end
+	end))
+
+	Tracker.Connection(UserInputService.InputBegan:Connect(function(Input, Processed)
+		local Bind = Keybinds.Character and Keybinds.Character.FireMode
+		local Key = Bind and Bind.Key
+
+		if Processed or not Key or (Input.UserInputType ~= Key and Input.KeyCode ~= Key) then
+			return
+		end
+
+		-- after the game's own handler has changed it
+		task.defer(function()
+			if Holding then
+				Chosen[Holding.Id] = Holding.FireMode
+			end
+		end)
+	end))
+
+	local function Holdable(Item)
+		return Item ~= nil and Item.Type == "Firearm" and Item.CanEquipInHands ~= false and Item.FireConfig ~= nil
+	end
+
+	local function Usable(Item)
+		return Holdable(Item) and Rounds(Item) ~= nil
+	end
+
+	-- every gun in a slot: the primary first, then the secondary, then any other
+	local function Guns(Character)
+		local List = {}
 		local Inventory = Character.Inventory
 		if not Inventory then
-			return nil
+			return List
 		end
 
 		local Equipment = Inventory.Equipment or {}
 
 		for _, Slot in { "Primary", "Secondary" } do
-			if Usable(Equipment[Slot]) then
-				return Equipment[Slot]
+			if Holdable(Equipment[Slot]) then
+				table.insert(List, Equipment[Slot])
 			end
 		end
 
 		for _, Items in { Equipment, Inventory.Utilities or {} } do
 			for _, Item in Items do
-				if Usable(Item) then
-					return Item
+				if Holdable(Item) and not table.find(List, Item) then
+					table.insert(List, Item)
 				end
+			end
+		end
+
+		return List
+	end
+
+	-- the one you had out last, or else the first in that order with rounds
+	local function CarriedGun(Character)
+		local List = Guns(Character)
+
+		for _, Gun in List do
+			if Gun.Id == LastHeld and Rounds(Gun) then
+				return Gun
+			end
+		end
+
+		for _, Gun in List do
+			if Rounds(Gun) then
+				return Gun
 			end
 		end
 
@@ -342,10 +439,11 @@ return function(self)
 		return nil
 	end
 
-	-- the character and gun a press would fire from the inventory, if it would
-	local function FromInventory()
-		if not States["Combat/Guns/FromInventory"].Value or Base.Window.Visible or GuiService.MenuIsOpen
-			or UserInputService:GetFocusedTextBox()
+	-- your character, when your hands leave a carried gun free to be shot. Auto is the ragebot, which the menu being
+	-- open does not stop
+	local function HandsFree(Auto)
+		if not States["Combat/Guns/FromInventory"].Value or GuiService.MenuIsOpen
+			or (not Auto and (Base.Window.Visible or UserInputService:GetFocusedTextBox()))
 		then
 			return nil
 		end
@@ -367,6 +465,16 @@ return function(self)
 
 		local Interface = Game.Libraries.Interface
 		if Interface:IsVisible("MainMenu") or Interface:IsVisible("Map") then
+			return nil
+		end
+
+		return Character
+	end
+
+	-- the character and gun a press would fire from the inventory, if it would
+	local function FromInventory(Auto)
+		local Character = HandsFree(Auto)
+		if not Character then
 			return nil
 		end
 
@@ -397,16 +505,300 @@ return function(self)
 		end
 	end
 
+	-- the server is told Gun is in your hands, when it does not think so already
+	local function Borrow(Character, Gun)
+		if not Borrowed or Borrowed.Gun ~= Gun or Borrowed.Character ~= Character or Borrowed.Held ~= Character.EquippedItem then
+			Game.Libraries.Network:Send("Character Equip Item", Gun.Id)
+		end
+		Borrowed = { Character = Character, Gun = Gun, Held = Character.EquippedItem, Until = os.clock() + GiveBackAfter }
+	end
+
+	--// Reloading a gun you are shooting from the inventory
+	-- The gun stays put. The game's own reload (the gun's OnReload, Abstracts/ItemInitializers/Firearm.lua) only asks
+	-- whether the gun is in your hands by looking at Character.EquippedItem, so it is set for the length of that one call
+	-- and put straight back. The game then picks the ammunition and sends its own "Initiated". Its animation is not
+	-- played (Hooks.luau hands the callback here): the keyframes are followed by the clock and the callback is told of
+	-- each, so the game sends "Committed" and "Clear" itself. Instant Reload tells it all of them at once. Started by
+	-- Auto Reload, the ragebot's, or your reload key.
+	local function ReloadOn()
+		return States["Combat/Guns/AutoReload"].Value or (States["Combat/Rage/Enabled"].Value and States["Combat/Rage/Reload"].Value)
+	end
+
+	local function Said(Text)
+		if _P and _P.cfg == "Debug" then
+			print(`[Citadelle] inventory reload: {Text}`)
+		end
+	end
+
+	-- the magazine or rounds the game would pick (findReloadAmmo): the fullest, then the first in the grid
+	local function ReloadAmmo(Character, Gun)
+		local Best = nil
+
+		for _, Container in Character.Inventory.Containers do
+			if not Container.IsCarried then
+				continue
+			end
+
+			for _, Item in Container.Occupants do
+				local Fits = Item.Caliber == Gun.Caliber and (Item.Amount or 0) > 0
+				if Gun.FireConfig.InternalMag then
+					Fits = Fits and Item.Type == "Ammo" and Item.SubType ~= "Magazine"
+				else
+					Fits = Fits and Item.SubType == "Magazine" and table.find(Gun.MagazineTypes or {}, Item.Name) ~= nil
+				end
+
+				if Fits and (not Best or Item.Amount > Best.Amount or (Item.Amount == Best.Amount
+					and Item.GridPosition[2] + Item.GridPosition[1] / 10 < Best.GridPosition[2] + Best.GridPosition[1] / 10))
+				then
+					Best = Item
+				end
+			end
+		end
+
+		return Best
+	end
+
+	-- ends the reload going on. Finished: it ran its course
+	local function StopReload(Finished: boolean?)
+		local Current = Reloading
+		if not Current then
+			return
+		end
+
+		Reloading = nil
+		ReloadedAt = os.clock()
+
+		-- what the game does when its animation stops: "Clear", and the gun is no longer marked reloading
+		pcall(Current.Callback, "Stopped", "Manual")
+		Said(`{Current.Gun.Name} {if Finished then "done" else "cancelled"}`)
+
+		if Finished then
+			-- longer each time the gun is still empty afterwards
+			NextReload = os.clock() + math.min(2 ^ ((Tries[Current.Gun] or 1) - 1), 30)
+		else
+			Tries[Current.Gun] = nil
+			NextReload = os.clock() + 0.2
+		end
+
+		if Borrowed then
+			Borrowed.Until = os.clock() + GiveBackAfter
+		end
+	end
+
+	-- true when a reload was begun, false when there is nothing to do it with, nil to ask again in a moment
+	local function StartReload(Character, Gun): boolean?
+		local Config = Gun.FireConfig
+		if Reloading or Gun.Reloading or not Gun.OnReload or Character.Sitting then
+			return nil
+		end
+
+		-- an internal magazine is loaded by how many the server still counts in it, which lags behind your last shots
+		if Config.InternalMag and ((Config.InternalMagSize - (Gun.Amount or 0) <= 0)
+			or ((Gun.Amount or 0) > (Gun.WorkingAmount or 0) and os.clock() - ShotAt < 1))
+		then
+			return nil
+		end
+
+		if not ReloadAmmo(Character, Gun) then
+			Said(`{Gun.Name} has nothing to load`)
+			return false
+		end
+
+		-- the server is told the gun is in your hands, as for a shot
+		Borrow(Character, Gun)
+
+		local Info, Callback = nil, nil
+		Game.CaptureReload = function(Given, Told)
+			Info, Callback = Given, Told
+		end
+
+		-- For this one call only, and nothing in it waits. A stand-in that reads as the gun rather than the gun itself:
+		-- the game still watches the last gun you put away (Characters.lua saves that watch on Maid and Unequip looks
+		-- elsewhere), and marking it reloading while it was "in your hands" drew it there.
+		local Held = Character.EquippedItem
+		Character.EquippedItem = setmetatable({}, { __index = Gun })
+		local Ok, Started = pcall(Gun.OnReload, Gun, Character)
+		Character.EquippedItem = Held
+		Game.CaptureReload = nil
+
+		if not Ok then
+			warn("[Citadelle] inventory reload: " .. tostring(Started))
+			return false
+		end
+
+		if not Started or not Callback then
+			Said(`{Gun.Name} refused by the game`)
+			return nil
+		end
+
+		local Shells = type(Info) == "table" and Info.LoopCount or 0
+
+		if States["Combat/Guns/InstantReload"].Value then
+			for _ = 1, Shells + 1 do
+				Callback("Commit", "Load")
+			end
+			Callback("Commit", "End")
+			Callback("Stopped", "Natrually")
+			ReloadedAt = os.clock()
+			NextReload = os.clock() + math.min(2 ^ (Tries[Gun] or 0), 30)
+			Said(`{Gun.Name} done at once`)
+			return true
+		end
+
+		local Data = Game.Configs.ItemData[Gun.Name]
+		local Case = Data and Data.ReloadData and Data.ReloadData[type(Info) == "table" and Info.ReloadCase or "Default"]
+		local Frames = Case and Case.ThirdPerson
+
+		if not Frames or not Frames[1] then
+			pcall(Callback, "Stopped", "Manual")
+			Said(`{Gun.Name} has no reload timing`)
+			return false
+		end
+
+		local Length = 0
+		for _, Frame in Frames do
+			Length = math.max(Length, Frame.Time)
+		end
+
+		Reloading = { Gun = Gun, Callback = Callback, Frames = Frames, Length = Length, Time = 0, Index = 0, Loops = Shells }
+		Said(`{Gun.Name} started, {string.format("%.1f", Length)} s`)
+
+		return true
+	end
+
+	local function StepReload(Delta)
+		local Current = Reloading
+		if Borrowed then
+			Borrowed.Until = os.clock() + GiveBackAfter
+		end
+		Current.Time += Delta
+
+		while Reloading == Current do
+			local Frame = Current.Frames[Current.Index + 1]
+			if not Frame or Frame.Time > Current.Time then
+				break
+			end
+			Current.Index += 1
+
+			for _, Event in Frame.Events or {} do
+				if Event.Name == "Commit" then
+					Current.Callback("Commit", Event.Value)
+				elseif Event.Name == "Loop" and Current.Loops > 0 then
+					-- one turn of the loop a shell, for guns loaded one at a time
+					if Event.Value == "Start" then
+						Current.LoopStart, Current.LoopIndex = Frame.Time, Current.Index
+					elseif Event.Value == "End" and Current.LoopStart then
+						Current.Loops -= 1
+						Current.Time, Current.Index = Current.LoopStart, Current.LoopIndex - 1
+					end
+				end
+			end
+		end
+
+		if Reloading == Current and Current.Time >= Current.Length then
+			StopReload(true)
+		end
+	end
+
+	-- the game ends a reload for a long fall, swimming, aiming or another item taken out (Hooks.luau passes it on)
+	Game.StopSilentReload = function()
+		StopReload()
+	end
+
+	-- every gun you carry is out of rounds and something wants to shoot
+	local function AllDry(Character)
+		for _, Gun in Guns(Character) do
+			if not Rounds(Gun) then
+				Dry[Gun] = true
+			end
+		end
+	end
+
+	Tracker.Connection(RunService.Heartbeat:Connect(function(Delta)
+		if Reloading then
+			local Ok, Problem = pcall(StepReload, Delta)
+			if not Ok then
+				warn("[Citadelle] inventory reload: " .. tostring(Problem))
+				StopReload()
+			end
+			return
+		end
+
+		if next(Dry) == nil or os.clock() < NextReload or not ReloadOn() then
+			return
+		end
+
+		local Character = HandsFree(true)
+		if not Character then
+			return
+		end
+
+		-- while a gun with rounds is being fired, the dry one waits
+		if CarriedGun(Character) and (Shooting or os.clock() - ShotAt < ReloadWaits) then
+			return
+		end
+
+		for _, Gun in Guns(Character) do
+			if not Dry[Gun] then
+				continue
+			end
+
+			if Rounds(Gun) then
+				Dry[Gun], Tries[Gun] = nil, nil
+				continue
+			end
+
+			local Started = StartReload(Character, Gun)
+			if Started == false then
+				Dry[Gun] = nil -- nothing to load it with
+				continue
+			end
+
+			if Started then
+				Tries[Gun] = (Tries[Gun] or 0) + 1
+			else
+				NextReload = os.clock() + 0.2
+			end
+			return
+		end
+	end))
+
+	-- your reload key with free hands: the gun you have been shooting
+	Tracker.Connection(UserInputService.InputBegan:Connect(function(Input, Processed)
+		local Bind = Keybinds.Character and Keybinds.Character.Reload
+		local Key = Bind and Bind.Key
+
+		if Processed or not Key or (Input.UserInputType ~= Key and Input.KeyCode ~= Key) then
+			return
+		end
+
+		local Character = HandsFree()
+		if not Character then
+			return
+		end
+
+		local List = Guns(Character)
+		local Gun = List[1]
+		for _, Other in List do
+			if Other.Id == LastHeld then
+				Gun = Other
+			end
+		end
+
+		if Gun then
+			StartReload(Character, Gun)
+		end
+	end))
+
 	local function Shoot(Character, Gun)
 		local Source = Rounds(Gun)
 		if not Source then
 			return
 		end
 
-		if not Borrowed or Borrowed.Gun ~= Gun or Borrowed.Character ~= Character or Borrowed.Held ~= Character.EquippedItem then
-			Game.Libraries.Network:Send("Character Equip Item", Gun.Id)
-		end
-		Borrowed = { Character = Character, Gun = Gun, Held = Character.EquippedItem, Until = os.clock() + GiveBackAfter }
+		-- firing ends a reload, as it does with the gun in your hands
+		StopReload()
+		Borrow(Character, Gun)
 
 		-- where the shot starts: by the shoulder, a little ahead, which is about where a raised gun's muzzle is. The
 		-- game's own aim works out the rest from it, walls between it and your head included
@@ -417,69 +809,112 @@ return function(self)
 		local Camera = Game.Libraries.Cameras:GetCamera("Character")
 		local Origin, Direction = Game.Interface.Reticle:GetFirearmTargetInfo(Character, Camera, Model)
 
+		-- it had rounds, so whatever was asked for last did its work
+		Tries[Gun], NextReload = nil, 0
+
 		Source.WorkingAmount -= 1
+		ShotAt = os.clock()
 		Gun.LastShot = Game.Libraries.Bullets:Fire(Character, Camera, Gun, Origin, Direction)
+
+		if not Rounds(Gun) then
+			Dry[Gun] = true
+		end
 	end
 
-	-- the game's own time between two shots of this gun in the mode it is set to
+	-- the game's own time between two shots of this gun in the mode you have it on
 	local function ShotDelay(Gun)
 		local Config = Gun.FireConfig
-		return 60 / (Config[FireRateNames[Gun.FireMode]] or Config.FireRate or 100)
+		return 60 / (Config[FireRateNames[ModeOf(Gun)]] or Config.FireRate or 100)
 	end
 
 	local function Ready(Gun, Delay)
 		return workspace:GetServerTimeNow() - (Gun.LastShot or 0) >= Delay
 	end
 
+	local function GunReady(Gun)
+		local Delay = ShotDelay(Gun)
+		return Ready(Gun, if ModeOf(Gun) == "Burst" then Delay * (Gun.FireConfig.BurstCount or 1) else Delay)
+	end
+
+	-- one shot, or a whole burst
+	local function Volley(Character, Gun, Auto)
+		if not GunReady(Gun) then
+			return
+		end
+
+		if ModeOf(Gun) ~= "Burst" then
+			Shoot(Character, Gun)
+			return
+		end
+
+		local Count = math.min(select(2, Rounds(Gun)), Gun.FireConfig.BurstCount or 1)
+		local Spacing = ShotDelay(Gun) * (Gun.FireConfig.BurstFireRateModifier or 0.6)
+
+		for Index = 1, Count do
+			Shoot(Character, Gun)
+
+			while Index < Count and not Ready(Gun, Spacing) do
+				RunService.RenderStepped:Wait()
+			end
+
+			if Index < Count and FromInventory(Auto) ~= Character then
+				return
+			end
+		end
+	end
+
 	-- one press: a shot, a burst, or for an automatic as long as the button is down
 	local function Trigger()
 		local Character, Gun = FromInventory()
 		if not Character then
+			local Free = HandsFree()
+			if Free then
+				AllDry(Free)
+			end
 			return
 		end
 
-		local Delay = ShotDelay(Gun)
-
-		if Gun.FireMode == "Burst" then
-			local Count = math.min(select(2, Rounds(Gun)), Gun.FireConfig.BurstCount or 1)
-			local Spacing = Delay * (Gun.FireConfig.BurstFireRateModifier or 0.6)
-
-			if not Ready(Gun, Delay * Count) then
-				return
-			end
-
-			for Index = 1, Count do
-				Shoot(Character, Gun)
-
-				while Index < Count and not Ready(Gun, Spacing) do
-					RunService.RenderStepped:Wait()
-				end
-
-				if Index < Count and FromInventory() ~= Character then
-					return
-				end
-			end
-
-			return
+		if _P and _P.cfg == "Debug" then
+			print(`[Citadelle] inventory shot: {Gun.Name}, fires {ModeOf(Gun)}, gun says {Gun.FireMode}, you chose {Chosen[Gun.Id]}`)
 		end
 
-		if Ready(Gun, Delay) then
-			Shoot(Character, Gun)
-		end
+		Volley(Character, Gun)
 
-		while Gun.FireMode == "Automatic" and TriggerHeld() do
+		while ModeOf(Gun) == "Automatic" and TriggerHeld() do
 			RunService.RenderStepped:Wait()
 
 			-- an empty gun hands over to the next one you carry
 			local Now, Next = FromInventory()
 			if not Now then
-				return
+				local Free = HandsFree()
+				if not Free then
+					return
+				end
+				AllDry(Free)
+
+				-- Keep Firing: the button held through the reload carries on once there are rounds
+				if not (States["Combat/Guns/KeepFiring"].Value and ReloadOn()
+					and (Reloading or next(Dry) ~= nil or os.clock() - ReloadedAt < 1.5))
+				then
+					return
+				end
+				continue
 			end
 
-			if Next.FireMode == "Automatic" and Ready(Next, ShotDelay(Next)) then
+			if ModeOf(Next) == "Automatic" and Ready(Next, ShotDelay(Next)) then
 				Shoot(Now, Next)
 				Gun = Next
 			end
+		end
+	end
+
+	local function Shooter(Work, ...)
+		Shooting = true
+		local Ok, Problem = pcall(Work, ...)
+		Shooting = false
+
+		if not Ok then
+			warn("[Citadelle] shoot from inventory: " .. tostring(Problem))
 		end
 	end
 
@@ -491,22 +926,38 @@ return function(self)
 			return
 		end
 
-		Shooting = true
-		local Ok, Problem = pcall(Trigger)
-		Shooting = false
-
-		if not Ok then
-			warn("[Citadelle] shoot from inventory: " .. tostring(Problem))
-		end
+		Shooter(Trigger)
 	end))
 
+	-- what the ragebot (Features/Combat/Ragebot.luau) and the aim features use
+	Game.Holster = {
+		-- the gun that would be fired from the inventory, nil while your hands hold one or this is off
+		Gun = function(Character)
+			return if HandsFree(true) == Character then CarriedGun(Character) else nil
+		end,
+
+		-- shoots it, when its fire rate allows
+		Fire = function(Character, Gun)
+			if not Shooting and GunReady(Gun) then
+				task.spawn(Shooter, Volley, Character, Gun, true)
+			end
+		end,
+
+		-- there is someone to shoot and nothing loaded to do it with
+		Reload = AllDry,
+
+	}
+
 	Tracker.Connection(RunService.Heartbeat:Connect(function()
-		if Borrowed and not Shooting and os.clock() >= Borrowed.Until then
+		if Borrowed and not Shooting and not Reloading and os.clock() >= Borrowed.Until then
 			GiveBack()
 		end
 	end))
 
 	Base.OnCleanup(function()
+		Game.Holster = nil
+		Game.StopSilentReload = nil
+		pcall(StopReload)
 		pcall(GiveBack)
 	end)
 

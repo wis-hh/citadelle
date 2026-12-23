@@ -36,6 +36,20 @@ function Game.ShownName(Player, Display: boolean?): string
 	return if Display then Player.DisplayName else Player.Name
 end
 
+-- the gun a shot would come from: the one in your hands, or with free hands the one Shoot From Inventory would fire
+function Game.ActiveGun(Character)
+	local Item = Character and Character.EquippedItem
+	if Item and Item.Type == "Firearm" then
+		return Item
+	end
+
+	if Character and (not Item or Item.Type == "Melee") and Game.Holster then
+		return Game.Holster.Gun(Character)
+	end
+
+	return nil
+end
+
 Game.Checks = {
 	["Visible Only"] = function(Player, Character, Part)
 		return Targeting.IsVisible(Player, Character, Part)
@@ -326,7 +340,9 @@ local function Clear(From: Vector3, To: Vector3, Walls: number?): (boolean, numb
 		if not Hit then
 			return true, Used
 		end
-		if not Game.Libraries.Raycasting.bulletCastLightFilter(Hit.Instance, true) and not Game.IsWindow(Hit.Instance) then
+		-- a wall Wallbang has tagged for a shot still flying passes the game's test but is a wall all the same
+		local Walled = Game.Walled and Game.Walled[Hit.Instance]
+		if Walled or (not Game.Libraries.Raycasting.bulletCastLightFilter(Hit.Instance, true) and not Game.IsWindow(Hit.Instance)) then
 			if Used >= Left or Hit.Instance == workspace.Terrain then
 				return false, Used
 			end
@@ -396,6 +412,8 @@ local function Edges(Part: BasePart, From: Vector3): { Vector3 }
 
 	return { Middle + Up, Middle + Side, Middle - Side, Middle - Up }
 end
+
+Game.Edges = Edges
 
 -- Part, and after it the other parts of Character named in Names, for a shot to fall back on
 function Game.PartsOf(Character: Model, Part: BasePart, Names: { string }?): { BasePart }
@@ -533,7 +551,7 @@ function Game.Reachable(Parts: { BasePart }, Walls: number?): BasePart?
 
 	local Current = Game.Classes.Players.get()
 	local Character = Current and Current.Character
-	local Item = Character and Character.EquippedItem
+	local Item = Game.ActiveGun(Character)
 	local Head = Character and Character.Instance and Character.Instance:FindFirstChild("Head")
 
 	if not Head or not Item or not Item.FireConfig then
@@ -576,7 +594,7 @@ local function Reaches(Player, Character, Aim)
 	local Current = Game.Classes.Players.get()
 	local Mine = Current and Current.Character
 	local Head = Mine and Mine.Instance and Mine.Instance:FindFirstChild("Head")
-	local Item = Mine and Mine.EquippedItem
+	local Item = Game.ActiveGun(Mine)
 
 	if not Head or not Item or not Item.FireConfig then
 		return Targeting.IsVisible(Player, Character, Aim)

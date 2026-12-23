@@ -167,6 +167,16 @@ return function(self)
 			warn("[Citadelle] no spread: could not find getSpreadVector in Bullets.Fire")
 		end
 
+		-- the cone of a gun that need not be in your hands, for the ragebot's hit chance
+		if typeof(GetSpreadAngle) == "function" then
+			Game.Spread = function(Character, Gun)
+				return GetSpreadAngle(Character, Game.Libraries.Cameras:GetCamera("Character"), Gun)
+			end
+			Base.OnCleanup(function()
+				Game.Spread = nil
+			end)
+		end
+
 		-- outside a shot it is the crosshair asking for the cone's size: it closes up, since the shot has no spread to show
 		if typeof(GetSpreadAngle) == "function" then
 			local Original
@@ -406,6 +416,7 @@ return function(self)
 	local PenetrateTag = "Bullets Penetrate"
 	local TagCount = {}
 	local Walled = {} -- walls of shots still in flight: they carry the tag, and still count as walls for the next shot
+	Game.Walled = Walled
 
 	local function Release(Parts)
 		for _, Part in Parts do
@@ -648,9 +659,10 @@ return function(self)
 			end
 		end
 
-		local Target, Part
+		-- Spot: the point on the part the ragebot found open, the middle of the part for silent aim
+		local Target, Part, Spot
 		if Rage then
-			Target, Part = Rage.Select(true)
+			Target, Part, Spot = Rage.Select(true)
 		else
 			Target, Part = Game.GetTarget(true)
 		end
@@ -660,7 +672,7 @@ return function(self)
 		end
 
 		local Origin = Arguments[4]
-		local Goal = Part.Position
+		local Goal = Spot or Part.Position
 
 		-- closer than Minimum Range the shot is left where you aimed it
 		if not Rage and (Goal - Origin).Magnitude < States["Combat/Shots/MinRange"].Value then
@@ -680,7 +692,20 @@ return function(self)
 
 		-- Manipulation (Game.Manipulate): when the shot cannot get through from here, it is aimed at a point it can get to,
 		-- and started from another place when it has to be
-		if States["Combat/Guns/Manipulation"].Value and type(Character) == "table" and Character.Instance
+		-- The ragebot's choice was made from your head. When the muzzle is behind something your head sees past, the shot
+		-- starts at your head: it never goes through anything.
+		local Open = false
+		if Rage and type(Character) == "table" and Character.Instance then
+			local Head = Character.Instance:FindFirstChild("Head")
+			if Game.Arrives(Origin, Goal, Lead, Speed, 0) then
+				Open = true
+			elseif Head and Game.Arrives(Head.Position, Goal, Lead, Speed, 0) then
+				Origin, Arguments[4] = Head.Position, Head.Position
+				Open = true
+			end
+		end
+
+		if not Open and States["Combat/Guns/Manipulation"].Value and type(Character) == "table" and Character.Instance
 			and not (Hopeless == Target and os.clock() - HopelessAt < 0.15)
 		then
 			local Ok, From, Aim = pcall(function()
@@ -690,9 +715,8 @@ return function(self)
 				end
 
 				local Names = if Rage then Rage.Names() else Game.AimNames
-				local Walls = if States["Combat/Guns/Wallbang"].Value or (Rage and States["Combat/Rage/Wallbang"].Value)
-					then States["Combat/Guns/Wallbang/Max"].Value
-					else 0
+				-- the ragebot never goes through anything, whatever Wallbang is set to
+				local Walls = if States["Combat/Guns/Wallbang"].Value and not Rage then States["Combat/Guns/Wallbang/Max"].Value else 0
 
 				return Game.Manipulate(Origin, Head.Position, Game.PartsOf(Target, Part, Names), Lead, Speed, Walls)
 			end)
@@ -946,7 +970,7 @@ return function(self)
 			local Rage = States["Combat/Rage/Enabled"].Value
 			local Silent = States["Combat/Silent/Enabled"].Value or Rage
 			local Suppress = States["Combat/Guns/Suppressed"].Value
-			local Penetrate = States["Combat/Guns/Wallbang"].Value or (Rage and States["Combat/Rage/Wallbang"].Value)
+			local Penetrate = States["Combat/Guns/Wallbang"].Value
 			local _, _, Gun = ...
 
 			NoSpreadShot = if States["Combat/Guns/NoSpread"].Value and type(Gun) == "table" and Gun.FireConfig
@@ -1167,6 +1191,21 @@ return function(self)
 
 					return RunAction(self, Action, table.unpack(Arguments, 1, Arguments.n))
 				end
+			end
+
+			-- a reload of a gun that stays in your inventory (Features/Combat/Guns.luau): nothing is animated, the callback
+			-- is followed up there
+			if Action == "Play Firearm Reload" and Game.CaptureReload then
+				local Info, Callback = select(2, ...)
+
+				if type(Callback) == "function" then
+					Game.CaptureReload(Info, Callback)
+					return
+				end
+			end
+
+			if Action == "Stop Firearm Reload" and Game.StopSilentReload and IsOwn(self) then
+				Game.StopSilentReload()
 			end
 
 			-- the reload animation tells the game when each round goes in ("Commit" "Load") and when it is done
