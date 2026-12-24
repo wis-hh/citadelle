@@ -99,7 +99,7 @@ return function(self)
 		Section:Toggle({
 			Name = "Flags",
 			Default = false,
-			Tooltip = "Words beside the box: aiming, crouching, running, swimming, climbing, sitting, flashlight and binoculars.",
+			Tooltip = "Words beside the box: reloading, aiming, crouching, running, swimming, climbing, sitting, flashlight, binoculars and inventory (they have it open, looting or not).",
 			Flag = "Visuals/Players/Flags",
 		})
 		Section:Toggle({

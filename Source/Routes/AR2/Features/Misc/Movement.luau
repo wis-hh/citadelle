@@ -478,7 +478,10 @@ return function(self)
 
 			-- there is only something to take off from on your feet: switched on in the air (off and on again in flight,
 			-- or by a fall) it is full speed at once
-			if Height > StandHeight + 3 or Adrift(Character) then
+			-- on Walk On Water's floor you are on your feet, though the ground Height measures to is under the water
+			local Feet = Height <= StandHeight + 3 or (Game.OnWater ~= nil and Game.OnWater())
+
+			if not Feet or Adrift(Character) then
 				Up = true
 			else
 				Base.Notify("Safe takeoff: speed is limited until you are up.", "info")
@@ -844,6 +847,30 @@ return function(self)
 					Visit = nil
 				end
 			end)
+		end,
+		-- the same for a spot picked on the map (MapTeleport.luau), a point 3 studs over its floor
+		VisitPoint = function(Point, Name)
+			Visit = {
+				Name = Name,
+				Where = function()
+					return Point
+				end,
+			}
+
+			task.spawn(function()
+				if KillLoop() == false then
+					Visit = nil
+				end
+			end)
+		end,
+		-- fly stands aside, as it does for the game's own teleport, while something else has the character held. Every
+		-- Hold(true) is matched by a Hold(false).
+		Hold = function(On)
+			Teleporting += if On then 1 else -1
+
+			if not On and Game.FlyResync then
+				Game.FlyResync()
+			end
 		end,
 	}
 	Base.OnCleanup(function()

@@ -31,6 +31,9 @@ return function(self)
 		Section:Toggle({ Name = "Ladder And Seat Equip", Default = false, Tooltip = "Keeps what you hold when you get on a ladder or into a vehicle, and lets you take out, use, aim and reload there. The server may refuse what you take out or reload there; a gun already in your hands is the safest.", Warning = true, Flag = "Misc/Actions/LadderEquip" })
 		Section:Toggle({ Name = "Use While Falling", Default = false, Tooltip = "Falling no longer cancels reloads and consumables.", Flag = "Misc/Actions/UseFalling" })
 		Section:Toggle({ Name = "No Swim Limits", Default = false, Tooltip = "Water is treated as ground: shoot, aim and use items in it. Others see you walk, and the server may refuse.", Warning = true, Flag = "Misc/Actions/NoSwim" })
+
+		local Water = Section:Toggle({ Name = "Walk On Water", Default = false, KeybindName = "Walk On Water", Tooltip = "Puts a floor only you have on the water, so you walk, shoot and use items on it. The server has no floor there and may put you back: it then stops until you have been on land.", Warning = true, Flag = "Misc/WaterWalk/Enabled" })
+		Water:Settings():Slider({ Name = "Sink", Min = 0, Max = 5, Default = 0, Decimals = 1, Suffix = " st", Tooltip = "How far under the surface you walk. 0 is on top. The server judges your height over the floor under the water, so sink more if it puts you back.", Flag = "Misc/WaterWalk/Sink" })
 	end
 
 	--@ fly
@@ -123,6 +126,19 @@ return function(self)
 					end,
 				})
 			end,
+		})
+	end
+
+	--@ map teleport
+	do
+		local Section = Teleport:Section({ Name = "To Map Spot", Icon = "globe", Side = 1 })
+
+		Section:Toggle({
+			Name = "Click Map Teleport",
+			Default = false,
+			Tooltip = "Right click a spot or an event on the game's map (with this menu closed) to go there. It asks first, then kills you, and you lose what you carry. If your ping key is the right mouse button, hold Left Ctrl too.",
+			Warning = true,
+			Flag = "Misc/MapTeleport",
 		})
 	end
 

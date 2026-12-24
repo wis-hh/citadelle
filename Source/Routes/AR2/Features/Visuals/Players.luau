@@ -35,6 +35,8 @@ local Stances = {
 local AimFlag = Color3.fromRGB(255, 90, 90)
 local LightFlag = Color3.fromRGB(255, 220, 90)
 local BinocularFlag = Color3.fromRGB(110, 215, 255)
+local ReloadFlag = Color3.fromRGB(255, 160, 60)
+local InventoryFlag = Color3.fromRGB(190, 140, 255)
 
 -- the attachment slots worth reading off someone else's gun
 local AttachmentSlots = { "Sight", "Barrel", "Underbarrel" }
@@ -319,7 +321,32 @@ return function(self)
 		return Value == true or (type(Value) == "string" and Value ~= "")
 	end
 
+	-- InventorySearch is written by the server. Their client only ever says "Inventory Opened" and "Inventory Closed",
+	-- and says nothing when the menu is shut with its own X button. Nobody can aim with it open, so someone who starts
+	-- aiming while the state is still on has closed it: it is not shown again until the state has gone off. Followed
+	-- every frame, off screen and out of range too, so that going off is not missed.
+	local function TrackInventory(Entry, Now)
+		local Animator = GetAnimator(Entry, Now)
+		local Known = Animator and Animator.States
+		local Open = Known ~= nil and Known.InventorySearch == true
+		local Aiming = Known ~= nil and (Known.Zooming == true or IsOn(Known.Binoculars))
+
+		if not Open then
+			Entry.ClosedInventory = nil
+		elseif Aiming and Entry.WasAiming == false then
+			Entry.ClosedInventory = true
+		end
+
+		Entry.WasAiming = Aiming
+		Entry.InInventory = Open and not Aiming and not Entry.ClosedInventory
+	end
+
 	local function AddFlags(Entry, Now, Lines)
+		-- heard by Features/Combat/Threats.luau, it needs no animator
+		if Game.IsReloading and Game.IsReloading(Entry.Model) then
+			table.insert(Lines, { "RELOAD", ReloadFlag })
+		end
+
 		local Animator = GetAnimator(Entry, Now)
 		local Known = Animator and Animator.States
 		if not Known then
@@ -341,6 +368,10 @@ return function(self)
 
 		if IsOn(Known.Binoculars) then
 			table.insert(Lines, { "BINOCS", BinocularFlag })
+		end
+
+		if Entry.InInventory then
+			table.insert(Lines, { "INVENTORY", InventoryFlag })
 		end
 	end
 
@@ -726,6 +757,10 @@ return function(self)
 		UpdateChams(Entry, Show, Settings, Squad, Camera, Now)
 
 		Entry.Distance = Distance
+
+		if not Dead then
+			TrackInventory(Entry, Now)
+		end
 
 		if not Show or not Settings.Enabled then
 			return

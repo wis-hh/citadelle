@@ -311,6 +311,7 @@ return function(self)
 	-- remembered: shots from the inventory use it, and it is set again when you take the gun out.
 	local Chosen = {} -- gun id -> fire mode
 	local Holding, LastHeld = nil, nil -- the gun in your hands now, and the id of the last one that was
+	local Preferred = nil -- the id of the gun the ragebot's Best Gun wants fired
 
 	-- the modes Gun really has, or any of them with All Fire Modes on
 	local function HasMode(Gun, Mode)
@@ -406,13 +407,15 @@ return function(self)
 		return List
 	end
 
-	-- the one you had out last, or else the first in that order with rounds
+	-- the one Best Gun wants, then the one you had out last, or else the first in that order with rounds
 	local function CarriedGun(Character)
 		local List = Guns(Character)
 
-		for _, Gun in List do
-			if Gun.Id == LastHeld and Rounds(Gun) then
-				return Gun
+		for _, Id in { Preferred or false, LastHeld or false } do
+			for _, Gun in List do
+				if Gun.Id == Id and Rounds(Gun) then
+					return Gun
+				end
 			end
 		end
 
@@ -934,6 +937,21 @@ return function(self)
 		-- the gun that would be fired from the inventory, nil while your hands hold one or this is off
 		Gun = function(Character)
 			return if HandsFree(true) == Character then CarriedGun(Character) else nil
+		end,
+
+		-- every carried gun that could be fired right away, for Best Gun to choose from, and its choice
+		Guns = function(Character)
+			local List = {}
+			for _, Gun in Guns(Character) do
+				if Rounds(Gun) then
+					table.insert(List, Gun)
+				end
+			end
+			return List
+		end,
+
+		Prefer = function(Id)
+			Preferred = Id
 		end,
 
 		-- shoots it, when its fire rate allows

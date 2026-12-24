@@ -4603,9 +4603,11 @@ function Section:EspPreview(options)
 		if on(parts.Flags) and say.Flags then
 			table.insert(flagLines, say.Flags)
 		elseif on(parts.Flags) then
+			table.insert(flagLines, "RELOAD")
 			table.insert(flagLines, "AIM")
 			table.insert(flagLines, "CROUCH")
 			table.insert(flagLines, "LIGHT")
+			table.insert(flagLines, "INVENTORY")
 		end
 		words.Flags[2] = table.concat(flagLines, "\n")
 		if aiming and not on(parts.Flags) then words.Flags[3] = parts.Warning.Color.Value end

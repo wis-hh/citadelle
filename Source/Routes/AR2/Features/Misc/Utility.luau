@@ -559,4 +559,68 @@ return function(self)
 		end
 	end)
 
+	--// Invite blocker
+	-- The game's "Prompt Invite To Squad" handler (Interface/PlayerList) calls queueSquadInvite, which keeps the invite in
+	-- a list, draws its card, plays a sound and opens the squad list. A step of the game's own, ten times a second,
+	-- declines every invite in that list whose ExpiresAt has passed (they get 60 seconds). So a blocked invite is put in
+	-- the list already expired and with no card: the game declines it itself, with its own message from its own script.
+	-- What queueSquadInvite would drop without an answer (Disable Invites on, one already waiting, one declined in the
+	-- last 30 seconds) is left to the game.
+	local Invite = Handlers and Handlers["Prompt Invite To Squad"]
+	local Found, Queue = pcall(function()
+		local Value = debug.getupvalue(Invite, 1)
+
+		-- the three upvalues read below, in the game's order: when each was last declined, Disable Invites, the list
+		assert(type(debug.getupvalue(Value, 1)) == "table")
+		assert(type(debug.getupvalue(Value, 2)) == "boolean")
+		assert(type(debug.getupvalue(Value, 3)) == "table")
+		return Value
+	end)
+
+	if Found then
+		local Stopped = false
+
+		local function Block(Player)
+			local Declined, Disabled = debug.getupvalue(Queue, 1), debug.getupvalue(Queue, 2)
+			local Waiting = debug.getupvalue(Queue, 3) -- read every time: the game swaps in a new list when it empties it
+
+			if Disabled or (Declined[Player] and os.clock() - Declined[Player] < 30) then
+				return false
+			end
+
+			for _, Entry in Waiting do
+				if Entry.Player == Player then
+					return false
+				end
+			end
+
+			table.insert(Waiting, { Player = Player, ExpiresAt = 0 })
+			return true
+		end
+
+		local function Prompted(Player, ...)
+			if not Stopped and Player and States["Misc/InviteBlocker"].Value then
+				local Ok, Blocked = pcall(Block, Player)
+				if Ok and Blocked then
+					return
+				elseif not Ok then
+					warn("[Citadelle] invite blocker:", Blocked)
+				end
+			end
+
+			return Invite(Player, ...)
+		end
+
+		Handlers["Prompt Invite To Squad"] = Prompted
+		Base.OnCleanup(function()
+			-- something wrapped over this one stays in place, and then this one only passes invites on
+			Stopped = true
+			if Handlers["Prompt Invite To Squad"] == Prompted then
+				Handlers["Prompt Invite To Squad"] = Invite
+			end
+		end)
+	else
+		warn("[Citadelle] invite blocker: the game's invite handling was not found")
+	end
+
 end

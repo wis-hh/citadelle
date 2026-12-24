@@ -26,10 +26,12 @@ local Order = {
 -- bones big enough that an edge of one can show while its middle is covered
 local Edged = { Head = true, UpperTorso = true, LowerTorso = true }
 
-local EdgeMargin = 0.25 -- how much of a bone is left around a point near its edge, as a share of around its middle
+local EdgePlace = 76 -- how far from the middle towards the edge Game.Edges puts its points, in percent
 local Keep = 0.03 -- seconds an answer is kept: the fire loop asks every frame and a shot asks again for itself
 local Budget = 150 -- shot paths traced for one answer; whoever is left over is looked at next time
 local Rest = 0.1 -- seconds someone with nothing showing is left out, so the budget goes round everyone
+local HurtBelow = 0.5 -- share of health under which Body First: When Hurt goes for the body
+local Better = 1.2 -- Best Gun changes gun only for one this much better, so it does not flick between two
 
 -- The ragebot: picks its own target from everyone in range, on screen or not, aims every shot at it and fires by itself.
 -- It only ever takes a bone a bullet can fly to from you with nothing to go through: never through a wall, whatever
@@ -55,7 +57,7 @@ return function(self)
 	local Stick = 0.6
 	local CloseZombie = 15
 
-	-- the bones the Hitboxes chips allow, best first. None picked means all of them
+	-- the bones the Hitboxes chips allow, best first. None picked means all of them. Force Body leaves the head out
 	local function Wanted(): { string }
 		local Picked = States["Combat/Rage/Bones"].Value
 		local Allowed, Any = {}, false
@@ -76,11 +78,33 @@ return function(self)
 			end
 		end
 
+		if States["Combat/Rage/ForceBody"].Value and #Names > 1 and Names[1] == "Head" then
+			table.remove(Names, 1)
+		end
+
 		return Names
 	end
 
+	-- the same bones with the torso moved to the front, when Body First says so for this player
+	local function ForPlayer(Names: { string }, Player): { string }
+		local Mode = States["Combat/Rage/BodyFirst"].Value
+		local Body = Mode == "Always"
+			or Mode == "When Hurt" and Player ~= nil and Game.EstimateHealth ~= nil and Game.EstimateHealth(Player) <= HurtBelow
+
+		if not Body then
+			return Names
+		end
+
+		local First, Others = {}, {}
+		for _, Name in Names do
+			table.insert(if Name == "UpperTorso" or Name == "LowerTorso" then First else Others, Name)
+		end
+
+		return table.move(Others, 1, #Others, #First + 1, First)
+	end
+
 	-- the angle of the cone Gun's next bullet leaves in, as the game works it out (nothing with No Spread on)
-	local function Spread(Character, Gun): number
+	local function Cone(Character, Gun): number
 		local Ok, Angle = pcall(function()
 			return Game.Spread(Character, Gun)
 		end)
@@ -90,18 +114,18 @@ return function(self)
 
 	-- The share of shots that would land. The game turns each bullet off your aim by an angle picked evenly between none
 	-- and the cone's (getSpreadVector), so for one bullet it is the bone's own angle against the cone's.
-	local function HitChance(Shot, Part, Margin: number): number
-		if Shot.Cone <= 0 then
+	local function HitChance(From: Vector3, Part, Margin: number, Angle: number, Pellets: number): number
+		if Angle <= 0 then
 			return 1
 		end
 
 		-- a head the hitbox expander made bigger counts only as far as the real one goes
 		local Size = Game.HitboxRealSizes and Game.HitboxRealSizes[Part] or Part.Size
 		local Radius = math.min(Size.X, Size.Y) / 2 * Margin
-		local Distance = math.max((Part.Position - Shot.From).Magnitude, 0.1)
-		local One = math.min(math.atan(Radius / Distance) / Shot.Cone, 1)
+		local Distance = math.max((Part.Position - From).Magnitude, 0.1)
+		local One = math.min(math.atan(Radius / Distance) / Angle, 1)
 
-		return 1 - (1 - One) ^ Shot.Pellets
+		return 1 - (1 - One) ^ Pellets
 	end
 
 	-- Game.Arrives looks past every body, so whether one stands in front of the bone is asked here: a squad mate or a
@@ -134,22 +158,23 @@ return function(self)
 		return false
 	end
 
-	-- The bone of Model to shoot and where on it: the first, best first, that a bullet gets to with nothing in the way and
-	-- that is likely enough to be hit; failing that the likeliest one showing. Nil when nothing shows.
-	local function Resolve(Shot, Model): (BasePart?, Vector3?, number?)
+	-- The bone of Model to shoot and where on it: the first, in the order given, that a bullet gets to with nothing in the
+	-- way and that is likely enough to be hit; failing that the likeliest one showing. Nil when nothing shows.
+	local function Resolve(Shot, Model, Names): (BasePart?, Vector3?, number?)
 		local Best, BestOffset, BestChance = nil, nil, nil
 		local Lead = nil
 
-		for _, Name in Shot.Names do
+		for _, Name in Names do
 			local Part = Model:FindFirstChild(Name)
 			if not Part or not Part:IsA("BasePart") then
 				continue
 			end
 
 			local Points = { Part.Position }
-			if Edged[Name] then
+			if Edged[Name] and Shot.Multipoint > 0 then
+				local Out = Shot.Multipoint / EdgePlace
 				for _, Point in Game.Edges(Part, Shot.From) do
-					table.insert(Points, Point)
+					table.insert(Points, Part.Position + (Point - Part.Position) * Out)
 				end
 			end
 
@@ -171,7 +196,9 @@ return function(self)
 					end
 				end
 
-				local Chance = HitChance(Shot, Part, if Index == 1 then 1 else EdgeMargin)
+				local Margin = if Index == 1 then 1 else math.max(1 - Shot.Multipoint / 100, 0.05)
+				local Chance = HitChance(Shot.From, Part, Margin, Shot.Cone, Shot.Pellets)
+
 				if Chance >= Shot.Need then
 					return Part, Point - Part.Position, Chance
 				end
@@ -190,8 +217,8 @@ return function(self)
 	local Answer = { At = -math.huge }
 	local Hidden = {} -- model -> when it last showed nothing
 
-	-- the model, the bone, where on the bone as an offset from its middle, and the chance of hitting it
-	local function Search(): (Model?, BasePart?, Vector3?, number?)
+	-- the player (nil for a zombie), model, bone, where on the bone as an offset from its middle, and the chance
+	local function Search()
 		local Character = GetCharacter()
 		local Root = Character and Character.Instance and Character.Instance:FindFirstChild("HumanoidRootPart")
 		if not Root then
@@ -204,7 +231,8 @@ return function(self)
 		local Priority = States["Combat/Rage/Priority"].Value
 		local Closest = Priority == "Crosshair"
 		local Scorer = Game.PriorityScore(Priority)
-		local Look = Camera.CFrame.LookVector
+		local ReloadFirst = States["Combat/Rage/ReloadingFirst"].Value
+		local View = Camera.CFrame.LookVector
 		-- half the field of view the ragebot picks in, all around at 360
 		local Half = math.rad(States["Combat/Rage/FOV"].Value / 2)
 
@@ -226,13 +254,14 @@ return function(self)
 			Own = Character.Instance,
 			Speed = if Gun then Game.MuzzleSpeed(Item) else 2000,
 			Pellets = math.max(Gun and Gun.PelletCount or 1, 1),
-			Cone = if Gun then Spread(Character, Item) else 0,
+			Cone = if Gun then Cone(Character, Item) else 0,
 			Need = States["Combat/Rage/HitChance"].Value / 100,
+			Multipoint = States["Combat/Rage/Multipoint"].Value,
 			Instant = Game.InstantHitActive ~= nil and Game.InstantHitActive() == true,
-			Names = Wanted(),
 			Traces = 0,
 		}
 
+		local Names = Wanted()
 		local Candidates = {}
 
 		local function Consider(Player, Model)
@@ -251,7 +280,7 @@ return function(self)
 			end
 
 			-- how far off your view it is
-			local Angle = math.acos(math.clamp(Look:Dot((Body.Position - Camera.CFrame.Position).Unit), -1, 1))
+			local Angle = math.acos(math.clamp(View:Dot((Body.Position - Camera.CFrame.Position).Unit), -1, 1))
 			if Angle > Half + 1e-3 then
 				return
 			end
@@ -268,6 +297,7 @@ return function(self)
 				Model = Model,
 				Score = Score,
 				Marked = Targeting.IsPreferred(Player, Model),
+				Reloading = ReloadFirst and Player ~= nil and Game.IsReloading ~= nil and Game.IsReloading(Model),
 				-- players, and zombies about to reach you, before the other zombies
 				Later = Player == nil and Away > CloseZombie,
 			})
@@ -292,6 +322,9 @@ return function(self)
 		table.sort(Candidates, function(A, B)
 			if A.Marked ~= B.Marked then
 				return A.Marked
+			end
+			if A.Reloading ~= B.Reloading then
+				return A.Reloading
 			end
 			if A.Later ~= B.Later then
 				return B.Later
@@ -326,44 +359,46 @@ return function(self)
 			end
 
 			Rank += 1
-			local Part, Offset, Chance = Resolve(Shot, Model)
+			local Bones = ForPlayer(Names, Candidate.Player)
+			local Part, Offset, Chance = Resolve(Shot, Model, Bones)
 
 			-- Manipulation can go round cover, still through nothing. Asked for the best few only, each one is a search
 			if not Part and Rank <= 4 then
 				local First = nil
-				for _, Name in Shot.Names do
+				for _, Name in Bones do
 					First = Model:FindFirstChild(Name)
 					if First then
 						break
 					end
 				end
 
-				Part = First and Game.Reachable(Game.PartsOf(Model, First, Shot.Names), 0)
+				Part = First and Game.Reachable(Game.PartsOf(Model, First, Bones), 0)
 				if Part then
-					Offset, Chance = Vector3.zero, HitChance(Shot, Part, 1)
+					Offset = Vector3.zero
+					Chance = HitChance(Shot.From, Part, 1, Shot.Cone, Shot.Pellets)
 				end
 			end
 
 			if Part then
 				Hidden[Model] = nil
 				if Chance >= Shot.Need then
-					return Model, Part, Offset, Chance
+					return Candidate.Player, Model, Part, Offset, Chance
 				end
-				Unsure = Unsure or { Model, Part, Offset, Chance }
+				Unsure = Unsure or { Candidate.Player, Model, Part, Offset, Chance }
 			elseif Shot.Traces < Budget then
 				Hidden[Model] = Now
 			end
 		end
 
 		if Unsure then
-			return table.unpack(Unsure)
+			return table.unpack(Unsure, 1, 5)
 		end
 
 		return nil
 	end
 
 	local function Refresh()
-		Answer.Target, Answer.Part, Answer.Offset, Answer.Chance = Search()
+		Answer.Player, Answer.Target, Answer.Part, Answer.Offset, Answer.Chance = Search()
 		Answer.At = os.clock()
 
 		for Model, At in Hidden do
@@ -400,6 +435,77 @@ return function(self)
 		table.clear(Hidden)
 	end)
 
+	--// Status panel: what it is doing, and why it is not firing
+	local ShownAt = 0
+
+	local function Show(State: string, Character, Gun)
+		local Card = Base.RageCard
+		if not Card or not States["Combat/Rage/Panel"].Value or os.clock() - ShownAt < 0.1 then
+			return
+		end
+		ShownAt = os.clock()
+
+		local Data = { Rows = { { "State", State } } }
+
+		if Character and Answer.Target then
+			local Player = Answer.Player
+			Data.Name = if Player then Game.ShownName(Player, true) else "Zombie"
+			Data.Sub = if Player then "@" .. Game.ShownName(Player) else ""
+			-- no picture while other players' names are hidden
+			if Player and Game.ShownName(Player) == Player.Name then
+				Data.UserId = Player.UserId
+			end
+
+			local Head = Character.Instance:FindFirstChild("Head")
+			table.insert(Data.Rows, { "Bone", Answer.Part.Name })
+			table.insert(Data.Rows, { "Chance", `{math.floor(Answer.Chance * 100)}% of {States["Combat/Rage/HitChance"].Value}%` })
+			if Head then
+				table.insert(Data.Rows, { "Distance", `{math.round((Answer.Part.Position - Head.Position).Magnitude)} st` })
+			end
+		end
+
+		if Gun then
+			table.insert(Data.Rows, { "Gun", tostring(Gun.DisplayName or Gun.Name) })
+		end
+
+		Card:Set(Data)
+	end
+
+	--// Best Gun: from the inventory, the carried gun that does the most to this target from here
+	local function Worth(Character, Gun, Head, Part): number
+		local Config = Gun.FireConfig
+		local Pellets = math.max(Config.PelletCount or 1, 1)
+		local Rate = Config.AutoFireRate or Config.SemiFireRate or Config.BurstFireRate or Config.FireRate or 100
+		local Chance = HitChance(Head, Part, 1, Cone(Character, Gun), Pellets)
+
+		return Chance * (Config.Damage or 1) * Pellets * Rate / 60
+	end
+
+	local function PickGun(Character, Part, Current)
+		if not States["Combat/Rage/BestGun"].Value then
+			Game.Holster.Prefer(nil)
+			return
+		end
+
+		local Head = Character.Instance:FindFirstChild("Head")
+		if not Head then
+			return
+		end
+
+		local Best, Score = Current, Current and Worth(Character, Current, Head.Position, Part) * Better or 0
+
+		for _, Gun in Game.Holster.Guns(Character) do
+			local Value = Worth(Character, Gun, Head.Position, Part)
+			if Value > Score then
+				Best, Score = Gun, Value
+			end
+		end
+
+		if Best then
+			Game.Holster.Prefer(Best.Id)
+		end
+	end
+
 	--// Auto fire: the fire button, pressed by the game's own input action (the same call the keybind makes)
 	local Pressed, PressedItem = false, nil
 	local PressAfter = 0 -- not pressed again before this
@@ -430,37 +536,65 @@ return function(self)
 	end
 
 	Tracker.Connection(RunService.Heartbeat:Connect(function()
+		local Character = GetCharacter()
+
 		if not States["Combat/Rage/Enabled"].Value then
-			if Pressed then
-				Release(GetCharacter())
+			Release(Character)
+			if Game.Holster then
+				Game.Holster.Prefer(nil)
+			end
+			if Base.RageCard and States["Combat/Rage/Panel"].Value then
+				Base.RageCard:Set({ Rows = { { "State", "Ragebot off" } } })
 			end
 			return
 		end
 
-		local Character = GetCharacter()
 		local Item = Character and Character.EquippedItem
+		local Carried = Character ~= nil and Game.Holster ~= nil and States["Combat/Guns/FromInventory"].Value
+			and (not Item or Item.Type == "Melee")
+		local Firearm = Item ~= nil and Item.Type == "Firearm"
+
+		if not Character or not Character.Actions or not (Carried or Firearm) or Game.SpectateTarget or GuiService.MenuIsOpen then
+			Release(Character)
+			Show("No gun to shoot", nil, nil)
+			return
+		end
+
+		if not States["Combat/Rage/Fire"].Value then
+			Release(Character)
+			Show("Auto Fire is off", Character, Firearm and Item or nil)
+			return
+		end
+
+		local Need = States["Combat/Rage/HitChance"].Value / 100
+		local Target, Part = Game.Rage.Select()
 
 		-- free hands (or a melee) with Shoot From Inventory: a carried gun is fired where it is
-		if Character and Game.Holster and (not Item or Item.Type == "Melee") and not Game.SpectateTarget
-			and not GuiService.MenuIsOpen and States["Combat/Rage/Fire"].Value and States["Combat/Guns/FromInventory"].Value
-		then
+		if Carried then
 			Release(Character)
 
 			local Gun = Game.Holster.Gun(Character)
-			local Target, _, _, Chance = Game.Rage.Select()
-
-			if Target and not Gun then
-				Game.Holster.Reload(Character)
-			elseif Target and Chance >= States["Combat/Rage/HitChance"].Value / 100 then
-				Game.Holster.Fire(Character, Gun)
+			if Target and Gun then
+				PickGun(Character, Part, Gun)
+				Gun = Game.Holster.Gun(Character)
 			end
-			return
-		end
 
-		if not Character or not Character.Actions or not Item or Item.Type ~= "Firearm" or Item.Reloading
-			or Game.SpectateTarget or GuiService.MenuIsOpen or not States["Combat/Rage/Fire"].Value
-		then
-			Release(Character)
+			if not Target then
+				Show("No target", Character, Gun)
+				return
+			end
+			if not Gun then
+				Game.Holster.Reload(Character)
+				Show("Reloading", Character, nil)
+				return
+			end
+
+			if Answer.Chance < Need then
+				Show("Hit chance too low", Character, Gun)
+			else
+				Game.Holster.Fire(Character, Gun)
+				Show("Firing from inventory", Character, Gun)
+			end
 			return
 		end
 
@@ -469,13 +603,29 @@ return function(self)
 			PressedItem = Item
 		end
 
-		local Target, _, _, Chance = Game.Rage.Select()
-		local Need = States["Combat/Rage/HitChance"].Value / 100 * (if Pressed then HoldAt else 1)
-
-		if not Target or Chance < Need or IsEmpty(Item) then
+		if Item.Reloading then
 			Release(Character)
+			Show("Reloading", Character, Item)
 			return
 		end
+
+		if not Target then
+			Release(Character)
+			Show("No target", Character, Item)
+			return
+		end
+
+		local Waiting = if IsEmpty(Item) then "Empty"
+			elseif Answer.Chance < Need * (if Pressed then HoldAt else 1) then "Hit chance too low"
+			else nil
+
+		if Waiting then
+			Release(Character)
+			Show(Waiting, Character, Item)
+			return
+		end
+
+		Show("Firing", Character, Item)
 
 		if Pressed then
 			-- an automatic gun keeps firing while held, any other mode fires once per press

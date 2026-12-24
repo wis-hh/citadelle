@@ -116,6 +116,12 @@ return function(self)
 			Tooltip = "Hides this server's name, ID and location on your screen, so a video or stream does not give it away.",
 			Flag = "Misc/Privacy/Server",
 		})
+		Section:Toggle({
+			Name = "Invite Blocker",
+			Default = false,
+			Tooltip = "Declines squad invites as they arrive: no invite card, no sound, and the squad list stays closed.",
+			Flag = "Misc/InviteBlocker",
+		})
 	end
 
 	--@ staff

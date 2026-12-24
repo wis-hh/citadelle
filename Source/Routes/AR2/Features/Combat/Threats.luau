@@ -12,12 +12,16 @@ local Near = 10 -- studs from your head a shot has to pass to count as at you
 local Remember = 10 -- seconds a shooter is remembered for the Retaliate priority
 local ArrowTime = 2.5 -- seconds the arrow towards them stays
 local TellEvery = 5 -- seconds between two notices about the same shooter
+local LongestReload = 30 -- seconds, a reload is never flagged for longer whatever the message says
+local LongFall = 0.7 -- seconds of falling that end a reload (Abstracts/ItemInitializers/Firearm)
 
--- Two things the game already tells your client, so nothing more is asked of or sent to the server:
+-- What the game already tells your client, so nothing more is asked of or sent to the server:
 --   "Replicate Shot" (shooter, weapon, where from, which way, ...): every shot someone else fires, which is how their
 --     tracers and sounds are drawn. A shot whose path passes close to your head is one at you: Shot At Warning and the
 --     Retaliate priority.
 --   "Killed By Player" (who, ...): what the death screen shows. Mark Killer.
+--   "Animator Action Run" (model, action, ...): an animation another character is to play. "Play Firearm Reload" (gun,
+--     config) is the only way their reload can reach your client, nothing in their replicated states says it.
 return function(self)
 	local Handlers
 
@@ -125,7 +129,121 @@ return function(self)
 		end
 	end
 
+	--// Reloading
+	-- No message says a reload ran out, so it is timed here the way the animator plays it, and ended early by what ends
+	-- one in their game: the animator's "Stop Firearm Reload", a shot, another item in hand, aiming, swimming, a fall.
+	local Reloads = {} -- model -> { Gun, Until, Seen, Zooming, Falling }
+
+	-- the third person keyframes' length, plus one more turn of the loop for each extra round of a gun loaded one at a time
+	local function ReloadSeconds(Gun, Config): number?
+		local Data = Game.Configs.ItemData[Gun]
+		local Case = type(Data) == "table" and Data.ReloadData
+			and Data.ReloadData[type(Config) == "table" and Config.ReloadCase or "Default"]
+		local Frames = Case and Case.ThirdPerson
+		if not Frames then
+			return nil
+		end
+
+		local Length, LoopStart, LoopEnd = 0, nil, nil
+		for _, Frame in Frames do
+			Length = math.max(Length, Frame.Time)
+
+			for _, Event in Frame.Events or {} do
+				if Event.Name == "Loop" and Event.Value == "Start" then
+					LoopStart = Frame.Time
+				elseif Event.Name == "Loop" and Event.Value == "End" then
+					LoopEnd = Frame.Time
+				end
+			end
+		end
+
+		local Loops = type(Config) == "table" and tonumber(Config.LoopCount) or 0
+		if LoopStart and LoopEnd then
+			Length += math.max(Loops, 0) * math.max(LoopEnd - LoopStart, 0)
+		end
+
+		return math.min(Length, LongestReload)
+	end
+
+	-- whether this character is reloading now (ESP flag, the ragebot's Reloading First)
+	local function IsReloading(Model): boolean
+		local Reload = Reloads[Model]
+		if not Reload then
+			return false
+		end
+
+		local Now = os.clock()
+		local Over = Now >= Reload.Until or not Model.Parent
+		local Ok, Animator = pcall(Game.Classes.Animators.find, Model)
+		local Known = Ok and Animator and Animator.States
+
+		if not Over and Known then
+			local Equipped = Known.EquippedItem
+			local Held = type(Equipped) == "table" and Equipped.ItemName or nil
+
+			-- only once the gun has been seen in their hands: the state may arrive after the message
+			if Held == Reload.Gun then
+				Reload.Seen = true
+			elseif Reload.Seen then
+				Over = true
+			end
+
+			-- starting to aim ends it, aiming held from before does not
+			local Zooming = Known.Zooming == true
+			if Zooming and Reload.Zooming == false then
+				Over = true
+			end
+			Reload.Zooming = Zooming
+
+			Reload.Falling = if Known.MoveState == "Falling" then Reload.Falling or Now else nil
+
+			if Reload.Falling and Now - Reload.Falling > LongFall
+				or type(Known.MoveState) == "string" and Known.MoveState:find("Swimming")
+			then
+				Over = true
+			end
+		end
+
+		if Over then
+			Reloads[Model] = nil
+		end
+
+		return not Over
+	end
+
+	Game.IsReloading = IsReloading
+
+	Listen("Animator Action Run", function(Model, Action, Gun, Config)
+		if typeof(Model) ~= "Instance" then
+			return
+		end
+
+		if Action == "Stop Firearm Reload" then
+			Reloads[Model] = nil
+		elseif Action == "Play Firearm Reload" then
+			local Now = os.clock()
+
+			-- ones nobody asked about since they ran out
+			for Other, Reload in Reloads do
+				if Now >= Reload.Until then
+					Reloads[Other] = nil
+				end
+			end
+
+			local Seconds = type(Gun) == "string" and ReloadSeconds(Gun, Config)
+			Reloads[Model] = if Seconds then { Gun = Gun, Until = Now + Seconds } else nil
+
+			-- notes what they hold and whether they aim as it starts
+			IsReloading(Model)
+		end
+	end)
+
 	Listen("Replicate Shot", function(Shooter, Weapon, Origin, Direction)
+		-- firing ends their reload (Abstracts/ItemInitializers/Firearm)
+		if typeof(Shooter) == "Instance" and Shooter ~= LocalPlayer and Shooter.Character then
+			Reloads[Shooter.Character] = nil
+		end
+
 		if typeof(Shooter) ~= "Instance" or Shooter == LocalPlayer or typeof(Origin) ~= "Vector3" or typeof(Direction) ~= "Vector3" then
 			return
 		end
@@ -239,6 +357,8 @@ return function(self)
 			Label:Remove()
 			Label = nil
 		end
+		table.clear(Reloads)
+		Game.IsReloading = nil
 		Game.ShotAtBy = nil
 	end)
 end
