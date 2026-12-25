@@ -1,5 +1,6 @@
 local Players = game:GetService("Players")
 local CoreGui = game:GetService("CoreGui")
+local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Base = require("@core/Base")
 local Tracker = require("@core/Tracker")
@@ -22,6 +23,8 @@ return function()
 	local Texts = {}
 	local Images = {}
 	local Roots = {}
+	-- the watched ones that hold something hidden right now, checked again before each frame is drawn
+	local Named = {}
 
 	-- everyone else seen this session, kept after they leave: kill lines still name them
 	local Known = {}
@@ -32,7 +35,11 @@ return function()
 	local Tokens = {} -- username -> what is shown
 	local Displays = {} -- { display name, what is shown }, for the ones that differ from the username
 	local Server = {} -- { text, what is shown }
+	-- the same with the names in all capitals and all small letters too, which this menu's Casing setting writes
+	local MenuTokens = {}
+	local MenuDisplays = {}
 	local Generation = 0
+	local Watched = {} -- the roots themselves, in the order they were taken
 	local Stale = false
 
 	-- a whole name only, so a short name is not cut out of the middle of another word
@@ -73,7 +80,7 @@ return function()
 		end
 
 		if Kind ~= "Game" then
-			for _, Entry in Displays do
+			for _, Entry in if Kind == "Menu" then MenuDisplays else Displays do
 				local Name = Entry[1]
 				if string.find(Text, Name, 1, true) and (Kind == "Roblox" or IsAlone(Text, Name) or string.find(Text, Name .. " (@", 1, true)) then
 					Text = Swap(Text, Name, Entry[2])
@@ -82,7 +89,7 @@ return function()
 		end
 
 		-- usernames are letters, digits and underscores, so each word is looked up once however many players there are
-		return (string.gsub(Text, "[%w_]+", Tokens))
+		return (string.gsub(Text, "[%w_]+", if Kind == "Menu" then MenuTokens else Tokens))
 	end
 
 	local function Gather()
@@ -109,6 +116,25 @@ return function()
 		table.sort(Displays, function(A, B)
 			return #A[1] > #B[1]
 		end)
+
+		table.clear(MenuTokens)
+		table.clear(MenuDisplays)
+		for _, Case in { string.upper, string.lower } do
+			for Name, With in Tokens do
+				MenuTokens[Case(Name)] = Case(With)
+			end
+		end
+		for Name, With in Tokens do
+			MenuTokens[Name] = With
+		end
+		for _, Entry in Displays do
+			table.insert(MenuDisplays, Entry)
+			for _, Case in { string.upper, string.lower } do
+				if Case(Entry[1]) ~= Entry[1] then
+					table.insert(MenuDisplays, { Case(Entry[1]), Case(Entry[2]) })
+				end
+			end
+		end
 	end
 
 	local function IsHiddenAvatar(Image)
@@ -135,6 +161,7 @@ return function()
 
 			-- noted before writing: the change signal then sees its own value and leaves it
 			Entry.Shown = Filter(Entry.Real)
+			Named[Entry] = if Entry.Shown ~= Entry.Real then true else nil
 			if Value ~= Entry.Shown then
 				Object[Property] = Entry.Shown
 			end
@@ -147,6 +174,7 @@ return function()
 			Entry.Changed:Disconnect()
 			Entry.Destroying:Disconnect()
 			Store[Object] = nil
+			Named[Entry] = nil
 		end)
 		Entry.Look()
 	end
@@ -165,6 +193,7 @@ return function()
 		for Object, Entry in Store do
 			Entry.Changed:Disconnect()
 			Entry.Destroying:Disconnect()
+			Named[Entry] = nil
 			pcall(function()
 				if Object[Property] == Entry.Shown and Entry.Shown ~= Entry.Real then
 					Object[Property] = Entry.Real
@@ -177,7 +206,8 @@ return function()
 	local function Consider(Object, Root)
 		-- some of Roblox's own objects refuse to be read
 		pcall(function()
-			if Object:IsA("TextLabel") or Object:IsA("TextButton") then
+			-- a box nobody can type in is a label that can be copied from: the home menu writes the server's name in one
+			if Object:IsA("TextLabel") or Object:IsA("TextButton") or (Object:IsA("TextBox") and not Object.TextEditable) then
 				local Menu = Base.Window.Screen
 				local Kind = if Menu and Object:IsDescendantOf(Menu) then "Menu" elseif Root == CoreGui then "Roblox" else "Game"
 
@@ -192,6 +222,19 @@ return function()
 		end)
 	end
 
+	-- the interface is thousands of objects: a slice a frame, so switching this on does not hitch
+	local function Walk(Root, Current)
+		for Index, Object in Root:GetDescendants() do
+			if Index % 1500 == 0 then
+				task.wait()
+			end
+			if Generation ~= Current then
+				return
+			end
+			Consider(Object, Root)
+		end
+	end
+
 	local function Stop()
 		Generation += 1
 
@@ -199,6 +242,7 @@ return function()
 			Connection:Disconnect()
 		end
 		table.clear(Roots)
+		table.clear(Watched)
 
 		Release(Texts, "Text")
 		Release(Images, "Image")
@@ -217,19 +261,13 @@ return function()
 		Gather()
 
 		for _, Root in Found do
+			table.insert(Watched, Root)
 			table.insert(Roots, Root.DescendantAdded:Connect(function(Object)
 				Consider(Object, Root)
 			end))
-
-			-- the interface is thousands of objects: a slice a frame, so switching this on does not hitch
-			for Index, Object in Root:GetDescendants() do
-				if Index % 1500 == 0 then
-					task.wait()
-					if Generation ~= Current then
-						return
-					end
-				end
-				Consider(Object, Root)
+			Walk(Root, Current)
+			if Generation ~= Current then
+				return
 			end
 		end
 	end
@@ -237,8 +275,6 @@ return function()
 	-- The server's name, id and place, as the game's menu and debug text write them. The game's own code works the name
 	-- out, on a thread of its own: a thread that has run it can lose the access the rest of this needs.
 	local function ReadServer()
-		table.clear(Server)
-
 		task.spawn(function()
 			local Ok, Error = pcall(function()
 				local Names = Game.Libraries.ServerNames
@@ -262,6 +298,7 @@ return function()
 					end
 				end
 
+				table.clear(Server)
 				for _, Entry in Found do
 					table.insert(Server, Entry)
 				end
@@ -304,9 +341,24 @@ return function()
 	-- what this menu writes beside players and in its notices
 	local PlainName = Game.ShownName
 	Game.ShownName = function(Player, Display)
-		local Entry = Want.Others and Known[Player.UserId]
-		return if Entry then Entry.Alias else PlainName(Player, Display)
+		if Player == LocalPlayer then
+			if Want.Name then
+				return Fake
+			end
+		elseif Want.Others then
+			-- this can be asked about someone before PlayerAdded has told of them
+			Meet(Player)
+			return Known[Player.UserId].Alias
+		end
+		return PlainName(Player, Display)
 	end
+
+	-- a write whose change signal is late or never comes would be drawn as it is: look once more before the frame
+	Tracker.Connection(RunService.PreRender:Connect(function()
+		for Entry in Named do
+			pcall(Entry.Look)
+		end
+	end))
 
 	Base.OnCleanup(function()
 		Game.ShownName = PlainName
@@ -327,21 +379,35 @@ return function()
 
 			if Wanted ~= Applied then
 				Applied = Wanted
-				Stop()
+				-- pictures are only watched while one of them is hidden, so these need another walk
+				local MorePictures = (Avatar and not Want.Avatar) or (Faces and not Want.Faces)
+				local MoreServer = Place and (not Want.Server or #Server == 0)
 				Want.Name, Want.Avatar, Want.Others, Want.Faces, Want.Server = Name, Avatar, Others, Faces, Place
 				Fake = Typed
 
-				if Place then
-					ReadServer()
-				else
+				if not Place then
 					table.clear(Server)
+				elseif MoreServer then
+					ReadServer()
 				end
 
-				if Name or Others or Place then
-					local Ok, Error = pcall(Start)
-					if not Ok then
-						warn(`[Citadelle] hide names: {Error}`)
+				local Ok, Error = pcall(function()
+					if not (Name or Others or Place) then
+						Stop()
+					elseif #Roots == 0 then
+						Start()
+					else
+						-- what is hidden stays hidden: it is worked out again, never put back first
+						Reapply()
+						if MorePictures then
+							for _, Root in table.clone(Watched) do
+								Walk(Root, Generation)
+							end
+						end
 					end
+				end)
+				if not Ok then
+					warn(`[Citadelle] hide names: {Error}`)
 				end
 			elseif Stale then
 				Stale = false
