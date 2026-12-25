@@ -39,21 +39,65 @@ return function(self)
 		end
 	end
 
-	-- the head and its accessories are hidden in first person so they do not block the view
+	-- The head and what is worn on it are hidden in first person so they do not block the view: the hair is in the "Hair"
+	-- folder, hats and face gear are items in "Equipment" with their slot as an attribute, and 3D clothing has a part per
+	-- limb, a hood under "Head" (Abstracts/Animators/Character.lua setTransparency). The game shows them all again when
+	-- the gear changes, so this looks again a few times a second.
+	local HideEvery = 0.25
+	local HiddenOf, HiddenAt = nil, 0
+
 	local function Unhide()
 		for Part in Hidden do
 			Part.LocalTransparencyModifier = 0
 		end
 		table.clear(Hidden)
+		HiddenOf = nil
 	end
 
-	local function Hide(Character)
-		for _, Child in Character:GetChildren() do
-			local Part = if Child.Name == "Head" then Child elseif Child:IsA("Accessory") then Child:FindFirstChild("Handle") else nil
-
-			if Part and not Hidden[Part] then
-				Hidden[Part] = true
+	local function HidePart(Part)
+		if Part:IsA("BasePart") or Part:IsA("Decal") or Part:IsA("ParticleEmitter") then
+			Hidden[Part] = true
+			if Part.LocalTransparencyModifier ~= 1 then
 				Part.LocalTransparencyModifier = 1
+			end
+		end
+	end
+
+	local function HideAll(Object)
+		HidePart(Object)
+		for _, Part in Object:GetDescendants() do
+			HidePart(Part)
+		end
+	end
+
+	local function Hide(Character, Head)
+		local Now = os.clock()
+		if HiddenOf == Character and Now - HiddenAt < HideEvery then
+			return
+		end
+		HiddenOf, HiddenAt = Character, Now
+
+		HidePart(Head)
+		local Face = Head:FindFirstChild("Face")
+		if Face then
+			HidePart(Face)
+		end
+
+		local Hair, Equipment = Character:FindFirstChild("Hair"), Character:FindFirstChild("Equipment")
+		if Hair then
+			HideAll(Hair)
+		end
+
+		for _, Item in if Equipment then Equipment:GetChildren() else {} do
+			local Slot = Item:GetAttribute("EquipSlot")
+
+			if Slot == "Hat" or Slot == "Accessory" then
+				HideAll(Item)
+			elseif Item:GetAttribute("Is3DClothing") then
+				local Hood = Item:FindFirstChild("Head")
+				if Hood then
+					HideAll(Hood)
+				end
 			end
 		end
 	end
@@ -63,7 +107,7 @@ return function(self)
 	-- (Features/Misc/Actions.luau, Game.FreeCamActive), and the game's camera is told not to turn with the mouse, so you
 	-- keep facing the way you were.
 	local Position, Velocity = nil, Vector3.zero
-	local BlockAdded = false
+	local BlockAdded, BlockName = false, "Citadelle Free Cam"
 
 	Game.FreeCamActive = false
 
@@ -87,7 +131,7 @@ return function(self)
 				-- true means the camera may turn
 				CharacterCamera:AddPanningBlockCase(function()
 					return not Game.FreeCamActive
-				end)
+				end, BlockName)
 			end
 		end
 
@@ -162,8 +206,12 @@ return function(self)
 
 	-- after everything: write the view over the game's camera for this frame to render
 	RunService:BindToRenderStep("Citadelle Spectate", Enum.RenderPriority.Last.Value, function(Delta)
-		local Camera = GameCamera()
 		local Player = Game.SpectateTarget
+		if not Player and not Watching and not Position and not States["Misc/FreeCam/Enabled"].Value then
+			return
+		end
+
+		local Camera = GameCamera()
 		if Player and Player.Parent ~= Players then
 			-- they left: kept, the aim features and zoom would stay off with no sign why
 			Player, Game.SpectateTarget = nil, nil
@@ -204,7 +252,7 @@ return function(self)
 		local View, FieldOfView
 
 		if States["Misc/Spectate/View"].Value == "First Person" then
-			Hide(Character)
+			Hide(Character, Head)
 
 			-- the head is turned by the animation to where they are looking
 			View = Head.CFrame * CFrame.new(0, 0.15, -0.6)
@@ -545,6 +593,12 @@ return function(self)
 				end
 			end
 
+			for Who in Inspecting do
+				if Who.Parent ~= Players then
+					Inspecting[Who] = nil
+				end
+			end
+
 			if Card then
 				local Data = nil
 
@@ -570,5 +624,9 @@ return function(self)
 		RunService:UnbindFromRenderStep("Citadelle Spectate Restore")
 		Game.FreeCamActive = false
 		Release()
+
+		if BlockAdded then
+			Game.Libraries.Cameras:GetCamera("Character"):RemovePanningBlockCase(BlockName)
+		end
 	end)
 end

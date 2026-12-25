@@ -65,7 +65,12 @@ function Window:Destroy()
 	-- each cleanup on a thread of its own: some call into the game, which can leave a thread with the game's lower
 	-- permissions, and the interface cannot be destroyed from one of those
 	for _, Cleanup in Cleanups do
-		task.spawn(pcall, Cleanup)
+		task.spawn(function()
+			local Ok, Error = pcall(Cleanup)
+			if not Ok then
+				warn("[Citadelle] unload:", Error)
+			end
+		end)
 	end
 	table.clear(Cleanups)
 	Destroy(self)

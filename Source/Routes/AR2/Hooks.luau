@@ -619,7 +619,8 @@ return function(self)
 		SeatCheckedAt = os.clock()
 
 		for _, Part in Vehicle:GetDescendants() do
-			if Part:IsA("BasePart") and not Raycasting.bulletCastLightFilter(Part, true) then
+			-- counted means it carries the tag already, which spares asking the engine about every part each second
+			if not TagCount[Part] and Part:IsA("BasePart") and not Raycasting.bulletCastLightFilter(Part, true) then
 				table.insert(SeatParts, Part)
 				TagCount[Part] = (TagCount[Part] or 0) + 1
 				CollectionService:AddTag(Part, PenetrateTag)
@@ -767,6 +768,7 @@ return function(self)
 			local Zombies = type(Checks) == "table" and Checks["Include Zombies"]
 			-- hundreds of zombies: the ones past targeting range are never aimed at
 			local Range = States["Combat/Selection/Distance"].Value + 50
+			local Eye = workspace.CurrentCamera.CFrame.Position
 
 			for _, Name in Folders do
 				if Name == "Zombies" and not Zombies then
@@ -778,9 +780,10 @@ return function(self)
 				if Folder then
 					for _, Model in Folder:GetChildren() do
 						local Root = Model:FindFirstChild("HumanoidRootPart")
-						local Away = Root and (Root.Position - workspace.CurrentCamera.CFrame.Position).Magnitude
+						local Position = Root and Root.Position
+						local Away = Position and (Position - Eye).Magnitude
 						if Away and (Name ~= "Zombies" or Away < Range) then
-							Motion.Record(Model, Root.Position, if Away > 500 then 0.5 else nil)
+							Motion.Record(Model, Position, if Away > 500 then 0.5 else nil)
 						end
 					end
 				end

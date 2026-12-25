@@ -27,12 +27,13 @@ end
 function Tracker.Cleanup()
 	for _, Thread in Tracker.Threads do
 		if coroutine.status(Thread) ~= "dead" then
-			task.cancel(Thread)
+			-- a thread that cannot be stopped is an error, and everything after it has to be released all the same
+			pcall(task.cancel, Thread)
 		end
 	end
 
 	for _, Connection in Tracker.Connections do
-		Connection:Disconnect()
+		pcall(Connection.Disconnect, Connection)
 	end
 
 	for _, Draw in Tracker.Drawings do

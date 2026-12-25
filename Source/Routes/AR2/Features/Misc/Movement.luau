@@ -214,13 +214,13 @@ return function(self)
 		return Position.Y - Hit.Position.Y, Hit.Position
 	end
 
+	local TerrainParams = RaycastParams.new()
+	TerrainParams.FilterType = Enum.RaycastFilterType.Include
+	TerrainParams.FilterDescendantsInstances = { workspace.Terrain }
+
 	-- a step into a hill ends on top of it, not inside it
 	local function OverTerrain(Position)
-		local Params = RaycastParams.new()
-		Params.FilterType = Enum.RaycastFilterType.Include
-		Params.FilterDescendantsInstances = { workspace.Terrain }
-
-		local Hit = workspace:Raycast(Position + Vector3.new(0, 40, 0), Vector3.new(0, -40 - StandHeight, 0), Params)
+		local Hit = workspace:Raycast(Position + Vector3.new(0, 40, 0), Vector3.new(0, -40 - StandHeight, 0), TerrainParams)
 
 		if Hit then
 			return Vector3.new(Position.X, Hit.Position.Y + StandHeight, Position.Z)
@@ -384,6 +384,13 @@ return function(self)
 			Flying, Landing = false, false
 			Virtual = nil
 			AdriftSince, HeldSince, Carry, MayStart, Up = nil, nil, 0, true, false
+			if Sprinting then
+				-- fly had you reported as running, and nothing else would take that back once fly is off
+				Sprinting = false
+				if Character then
+					Character.RunningInput = false
+				end
+			end
 			Unlock()
 			return
 		end
@@ -431,7 +438,17 @@ return function(self)
 			Virtual, VirtualRoot = Root.Position, Root
 		end
 
-		local Height = Below(Character, Virtual)
+		-- only looked for when something depends on it: once the takeoff is over, flying does not
+		local Height = if Landing or (Safe and not Up) or Carry < 0 then Below(Character, Virtual) else math.huge
+
+		-- with Walk On Water on you are set down on the water, not on the floor under it. From below its surface it is the
+		-- floor as always, Walk On Water brings you up from there
+		if Landing and Game.WaterFloor then
+			local Water = Game.WaterFloor(Virtual)
+			if Water and Virtual.Y - Water > 2 then
+				Height = Virtual.Y - Water
+			end
+		end
 
 		if Landing and Height <= StandHeight + 1 then
 			Landing = false
@@ -736,7 +753,10 @@ return function(self)
 	end
 
 	-- Where to stand for a vehicle: above its driver's seat, over the roof. The teleport waits for ground under the point
-	-- and lets go, so you land on the vehicle next to its seat, within reach of the prompt.
+	-- and lets go, so you land on the vehicle next to its seat, within reach of the prompt. That ground is the map's and
+	-- has to be within 10 studs (Classes/Characters.lua waitForGround), or you are held for 30 seconds: so no higher
+	-- than 9 over the vehicle's lowest point, which is where it stands. The map around it may not be loaded yet, so the
+	-- ground itself cannot be looked for here.
 	function VehicleSpot(Model)
 		if typeof(Model) ~= "Instance" or not Model.Parent then
 			return nil
@@ -746,7 +766,16 @@ return function(self)
 		local Seat = Seats and Seats:FindFirstChild("Driver")
 		local Part = if Seat and Seat:IsA("BasePart") then Seat else Model.PrimaryPart
 
-		return Part and Part.Position + Vector3.new(0, 8, 0)
+		if not Part then
+			return nil
+		end
+
+		local Frame, Size = Model:GetBoundingBox()
+		local Half = (math.abs(Frame.RightVector.Y) * Size.X + math.abs(Frame.UpVector.Y) * Size.Y
+			+ math.abs(Frame.LookVector.Y) * Size.Z) / 2
+		local Position = Part.Position
+
+		return Vector3.new(Position.X, math.clamp(Frame.Position.Y - Half + 9, Position.Y + 3, Position.Y + 8), Position.Z)
 	end
 
 	-- Every vehicle in the world, each with a label of its own that stays with it (Humvee 1, Humvee 2, ...), so a choice
@@ -801,8 +830,9 @@ return function(self)
 
 	Game.Teleport = {
 		Vehicles = VehicleList,
+		-- tracked threads: an unload in the middle of it stops the tries
 		Kill = function()
-			task.spawn(KillLoop)
+			Tracker.NewThread(KillLoop)
 		end,
 		-- to another player: die, and go to where they are once you have spawned. A jump made right after a spawn is the
 		-- one the server has not been fighting.
@@ -821,7 +851,7 @@ return function(self)
 				end,
 			}
 
-			task.spawn(function()
+			Tracker.NewThread(function()
 				if KillLoop() == false then
 					Visit = nil
 				end
@@ -842,7 +872,7 @@ return function(self)
 				end,
 			}
 
-			task.spawn(function()
+			Tracker.NewThread(function()
 				if KillLoop() == false then
 					Visit = nil
 				end
@@ -857,7 +887,7 @@ return function(self)
 				end,
 			}
 
-			task.spawn(function()
+			Tracker.NewThread(function()
 				if KillLoop() == false then
 					Visit = nil
 				end
@@ -1031,8 +1061,10 @@ return function(self)
 	-- the result back at priority Last), and no one else would see it.
 	-- So two things are done. The look direction in each state report is turned by an angle (Game.SpinReport, used by
 	-- the Encode hook in Hooks.luau), which is what others and the server see. And on your own screen the root is turned
-	-- after the game's last write of the frame and put back before the game's first read of the next, so the model
-	-- visibly spins while the game and the camera never see it turned.
+	-- after the game's last write of the frame and put back as soon as the frame is drawn, so the model visibly spins
+	-- while the game and the camera never see it turned. PreAnimation is the first thing after drawing. Waiting for the
+	-- next frame was too late: auto vault and ladders look along the root on Stepped, in between (Classes/Characters.lua
+	-- parkourActionsPhysicsStep).
 	-- A report is a snapshot, a few every second, so a steady turning rate can land on the same facing each time (720
 	-- degrees a second sampled every half second is always the same direction). Each report is turned by the speed
 	-- times the time since the last one, moved off a whole turn when it comes close to one.
@@ -1067,8 +1099,8 @@ return function(self)
 		return ReportAngle
 	end
 
-	-- before the game steps: give it back its own facing
-	RunService:BindToRenderStep("Citadelle Spin Restore", Enum.RenderPriority.First.Value, Unspin)
+	-- the frame is drawn, the game steps next: give it back its own facing
+	Tracker.Connection(RunService.PreAnimation:Connect(Unspin))
 
 	-- after the game's last write (its own reset is at priority Last): turn the model for this frame to be drawn
 	RunService:BindToRenderStep("Citadelle Spin", Enum.RenderPriority.Last.Value + 1, function(Delta)
@@ -1091,7 +1123,6 @@ return function(self)
 	end)
 
 	Base.OnCleanup(function()
-		pcall(RunService.UnbindFromRenderStep, RunService, "Citadelle Spin Restore")
 		pcall(RunService.UnbindFromRenderStep, RunService, "Citadelle Spin")
 		Unspin()
 		Game.SpinReport = nil

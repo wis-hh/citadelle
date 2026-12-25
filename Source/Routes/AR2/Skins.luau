@@ -16,6 +16,7 @@ local Skins = {
 	Packs = {}, -- the names of the shop's packs that have skins, by name
 	Weapons = {}, -- { Name, Label, Template }, by label
 	ByName = {},
+	Bared = {}, -- SpecialMesh -> the texture Plain Color took off it (Features/Visuals/Cosmetics.luau)
 }
 
 -- Calls into the game are made on a thread of their own: one that has run the game's code can come back with the game's
@@ -88,7 +89,9 @@ function Skins.OnOutfit(Listener)
 	table.insert(OutfitListeners, Listener)
 end
 
-local Worn = nil -- slot -> { { Name, Label, Template } } by label, once the game's data is read
+-- slot -> { { Name, Model, Label, Template, Clothing } } by label, once the game's data is read. Hides: item name -> what
+-- it hides of you besides limbs, which are marked on the models
+local Worn = nil
 
 function Skins.Wearables()
 	if Worn then
@@ -102,12 +105,16 @@ function Skins.Wearables()
 		return nil
 	end
 
-	local Found, Taken = {}, {}
+	local Found, Taken, Hides = {}, {}, {}
 	for _, Slot in Skins.Slots do
 		Found[Slot] = {}
 	end
 
 	for Name, Config in ItemData do
+		if Config.HidesHair or Config.HidesFaceDecal then
+			Hides[Name] = { Hair = Config.HidesHair and true, Face = Config.HidesFaceDecal and true }
+		end
+
 		local Slot = Config.EquipSlot
 		local List = Slot and Found[Slot]
 		if not List or ((Slot == "Top" or Slot == "Bottom") and not Config.Is3DClothing) then
@@ -122,7 +129,7 @@ function Skins.Wearables()
 				Label = `{Label} ({Name})`
 			end
 			Taken[Label] = true
-			table.insert(List, { Name = Name, Label = Label, Template = Template, Clothing = Config.Is3DClothing == true })
+			table.insert(List, { Name = Name, Model = Model, Label = Label, Template = Template, Clothing = Config.Is3DClothing == true })
 		end
 	end
 
@@ -132,6 +139,7 @@ function Skins.Wearables()
 		end)
 	end
 
+	Found.Hides = Hides
 	Worn = Found
 	return Worn
 end
@@ -317,6 +325,7 @@ function Skins.Strip(Model: Instance)
 			end
 			if Texture then
 				Object.TextureId = Texture
+				Skins.Bared[Object] = nil
 			end
 		end
 	end
@@ -344,10 +353,14 @@ end
 function Skins.Paint(Model: Instance, Data)
 	Skins.Strip(Model)
 
-	local Record = { Textures = {}, Meshes = {} }
+	-- one texture a part is enough to see later whether they were taken off: they all are, or none
+	local Record = { Textures = {}, Meshes = {}, Patterned = 0 }
 
 	for _, Part in Model:GetDescendants() do
 		local Key = Part:GetAttribute("SkinPattern")
+		if Key then
+			Record.Patterned += 1
+		end
 		if Key and not Data.Patterns[Key] then
 			Key = Part:GetAttribute("BackupPattern")
 		end
@@ -361,9 +374,10 @@ function Skins.Paint(Model: Instance, Data)
 
 		if Part:IsA("MeshPart") then
 			for _, Face in Enum.NormalId:GetEnumItems() do
-				table.insert(Record.Textures, NewTexture(Part, First[1], Tint(First), 1, Face))
-				table.insert(Record.Textures, NewTexture(Part, Second[1], Tint(Second), 2, Face))
+				NewTexture(Part, First[1], Tint(First), 1, Face)
+				NewTexture(Part, Second[1], Tint(Second), 2, Face)
 			end
+			table.insert(Record.Textures, Part:FindFirstChild(TextureName))
 		else
 			local Mesh = Part:FindFirstChildOfClass("SpecialMesh")
 			if Mesh then
@@ -398,8 +412,20 @@ end
 
 -- the game repainted it, or something was attached to it since
 local function Stale(Model, Record): boolean
-	if #Model:GetDescendants() ~= Record.Count then
-		return true
+	local Inside = Model:GetDescendants()
+	if #Inside ~= Record.Count then
+		-- only a part a skin goes on counts: the game also puts its reload sounds in the gun
+		local Patterned = 0
+		for _, Object in Inside do
+			if Object:GetAttribute("SkinPattern") then
+				Patterned += 1
+			end
+		end
+
+		if Patterned ~= Record.Patterned then
+			return true
+		end
+		Record.Count = #Inside
 	end
 	for _, Texture in Record.Textures do
 		if not Texture.Parent then
@@ -407,7 +433,7 @@ local function Stale(Model, Record): boolean
 		end
 	end
 	for _, Entry in Record.Meshes do
-		if Entry.Mesh.TextureId ~= Entry.TextureId then
+		if (Skins.Bared[Entry.Mesh] or Entry.Mesh.TextureId) ~= Entry.TextureId then
 			return true
 		end
 	end
@@ -450,6 +476,10 @@ local function RealSkin(Own, Name)
 end
 
 function Skins.Apply()
+	if not next(Choices.Value) and not next(Painted) then
+		return
+	end
+
 	local Own = Character()
 	local Model = Own and Own.Instance
 	if not Model then

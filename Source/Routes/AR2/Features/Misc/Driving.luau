@@ -243,12 +243,6 @@ return function(self)
 				Set(Motor, "MotorMaxTorque", Original(Motor, "MotorMaxTorque") * Torque)
 			end
 		end
-
-		-- the server's answer to the throttle report: false stops the throttle (most likely no fuel or a broken
-		-- engine). Set every frame, as the next report overwrites it.
-		if States["Misc/Vehicle/AlwaysDrivable"].Value then
-			Controller.Drivable = true
-		end
 	end
 
 	--// Flip upright, for the button: lifts the vehicle a little and stands it on its wheels, facing the same way
@@ -277,9 +271,25 @@ return function(self)
 		return not Game.FreeCamActive and UserInputService:IsKeyDown(Key) and UserInputService:GetFocusedTextBox() == nil
 	end
 
+	-- the game never writes any of these, so they only have to follow the menu and the vehicle: ten times a second
+	local AppliedTo, AppliedAt = nil, 0
+
 	Tracker.Connection(RunService.RenderStepped:Connect(function()
 		local Controller = GetDriven()
-		if Controller then
+		if not Controller then
+			AppliedTo = nil
+			return
+		end
+
+		-- the server's answer to the throttle report: false stops the throttle (most likely no fuel or a broken
+		-- engine). Set every frame, as the next report overwrites it.
+		if States["Misc/Vehicle/AlwaysDrivable"].Value then
+			Controller.Drivable = true
+		end
+
+		local Now = os.clock()
+		if AppliedTo ~= Controller or Now - AppliedAt >= 0.1 then
+			AppliedTo, AppliedAt = Controller, Now
 			pcall(ApplyHandling, Controller)
 		end
 	end))
@@ -389,10 +399,11 @@ return function(self)
 		return Move
 	end
 
-	-- the keys pressed as a velocity, and where the camera looks
+	-- the keys pressed as a velocity, and where the camera looks. With free cam or spectate on, the camera carries their
+	-- view at this point of the frame (Spectate.luau), and your own is kept in RealView: the vehicle does not turn with theirs
 	local function Wanted(Cap)
-		local Camera = workspace.CurrentCamera
-		local Look, Right = Camera.CFrame.LookVector, Camera.CFrame.RightVector
+		local View = (Game.RealView or workspace.CurrentCamera).CFrame
+		local Look, Right = View.LookVector, View.RightVector
 		local Move = Vector3.zero
 
 		if KeyDown(Enum.KeyCode.W) then Move += Look end

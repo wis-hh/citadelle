@@ -48,6 +48,7 @@ return function(self)
 
 	--// Highlights, one per vehicle in range
 	local Highlights = {}
+	local Shown = {} -- highlight -> what was last written to it, so that only changes are written
 
 	local function ShowHighlight(Model, Color, Opacity)
 		local Highlight = Highlights[Model]
@@ -61,16 +62,35 @@ return function(self)
 			Highlights[Model] = Highlight
 		end
 
-		Highlight.Adornee = Model
-		Highlight.FillColor = Color
-		Highlight.OutlineColor = Color
-		Highlight.FillTransparency = 1 - Opacity * 0.35
-		Highlight.Enabled = true
+		local Last = Shown[Highlight]
+		if not Last then
+			Last = {}
+			Shown[Highlight] = Last
+			Highlight.Adornee = Model
+		end
+
+		if Last.Color ~= Color then
+			Last.Color = Color
+			Highlight.FillColor = Color
+			Highlight.OutlineColor = Color
+		end
+
+		if Last.Opacity ~= Opacity then
+			Last.Opacity = Opacity
+			Highlight.FillTransparency = 1 - Opacity * 0.35
+		end
+
+		if not Last.Enabled then
+			Last.Enabled = true
+			Highlight.Enabled = true
+		end
 	end
 
 	local function HideHighlight(Model)
 		local Highlight = Highlights[Model]
-		if Highlight then
+		local Last = Highlight and Shown[Highlight]
+		if Last and Last.Enabled then
+			Last.Enabled = false
 			Highlight.Enabled = false
 		end
 	end
@@ -188,6 +208,7 @@ return function(self)
 			for Model, Value in Kept do
 				if Model.Parent ~= Folder then
 					if Kept == Highlights then
+						Shown[Value] = nil
 						pcall(Value.Destroy, Value)
 					end
 					Kept[Model] = nil
@@ -239,8 +260,8 @@ return function(self)
 	end
 
 	local function HideAll()
-		for Model, Highlight in Highlights do
-			Highlight.Enabled = false
+		for Model in Highlights do
+			HideHighlight(Model)
 		end
 	end
 
@@ -329,5 +350,6 @@ return function(self)
 			pcall(Highlight.Destroy, Highlight)
 		end
 		table.clear(Highlights)
+		table.clear(Shown)
 	end)
 end

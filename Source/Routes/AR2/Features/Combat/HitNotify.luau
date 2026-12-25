@@ -449,6 +449,7 @@ return function(self)
 
 	Tracker.Connection(Players.PlayerRemoving:Connect(function(Player)
 		Totals[Player] = nil
+		NextRejectNotice[Player] = nil
 	end))
 
 	Base.OnCleanup(function()

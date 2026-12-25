@@ -16,7 +16,7 @@ return function(self)
 	local Cameras = Game.Libraries.Cameras
 	local UserSettings = Game.Libraries.UserSettings
 
-	-- [Object][Property] = { Original, Written, Frame }
+	-- [Object][Property] = { Original, Written, Asked, Frame }
 	local Overrides = {}
 	local Frame = 0
 
@@ -43,12 +43,15 @@ return function(self)
 			Value = Value(Entry.Original)
 		end
 
-		if Current ~= Value then
-			Object[Property] = Value
+		-- floats come back rounded, so what is there is read back once and what was asked for is kept beside it: comparing
+		-- the two would write the same value again every frame
+		if Current ~= Entry.Written or Value ~= Entry.Asked then
+			if Current ~= Value then
+				Object[Property] = Value
+				Current = Object[Property]
+			end
+			Entry.Written, Entry.Asked = Current, Value
 		end
-
-		-- read back, floats come back rounded
-		Entry.Written = Object[Property]
 		Entry.Frame = Frame
 	end
 
@@ -269,63 +272,73 @@ return function(self)
 	end
 
 	-- A property is set once a frame, so everything that touches one is folded into its single write: Fullbright
-	-- first (by its strength), then the slider on top
+	-- first (by its strength), then the slider on top. These work out one property each from the game's own value and the
+	-- settings of this frame, which Light reads
+	local Strength, Exposure, Brightness, Contrast, Saturation = 0, 0, 0, 0, 0
+	local LightColor, Tint = White, nil
+
+	local function LitColor(Original)
+		return Original:Lerp(LightColor, Strength)
+	end
+	local function LitBrightness(Original)
+		return math.max(Original, 2 * Strength)
+	end
+	local function LitExposure(Original)
+		return Original + (math.max(Original, 0) - Original) * Strength + Exposure
+	end
+	local function GradeBrightness(Original)
+		return Original + (math.max(Original, 0) - Original) * Strength + Brightness
+	end
+	local function GradeContrast(Original)
+		return Original + (math.min(Original, 0) - Original) * Strength + Contrast
+	end
+	local function GradeTint(Original)
+		return if Tint.Value then Tint.Color.Value else Original:Lerp(White, Strength)
+	end
+	local function GradeSaturation(Original)
+		return math.clamp(Original + Saturation, -1, 1)
+	end
+
 	local function Light(Correction)
 		local Full = States["World/Fullbright"]
-		local Strength = if Full.Value then States["World/Fullbright/Strength"].Value / 100 else 0
-		local Exposure = States["World/Exposure"].Value
+		Strength = if Full.Value then States["World/Fullbright/Strength"].Value / 100 else 0
+		Exposure = States["World/Exposure"].Value
 
 		if Full.Value then
-			local Color = Full.Color.Value
-			local function Lit(Original)
-				return Original:Lerp(Color, Strength)
-			end
-
-			Set(Lighting, "Ambient", Lit)
-			Set(Lighting, "OutdoorAmbient", Lit)
-			Set(Lighting, "Brightness", function(Original)
-				return math.max(Original, 2 * Strength)
-			end)
+			LightColor = Full.Color.Value
+			Set(Lighting, "Ambient", LitColor)
+			Set(Lighting, "OutdoorAmbient", LitColor)
+			Set(Lighting, "Brightness", LitBrightness)
 		end
 
 		if Full.Value or Exposure ~= 0 then
-			Set(Lighting, "ExposureCompensation", function(Original)
-				return Original + (math.max(Original, 0) - Original) * Strength + Exposure
-			end)
+			Set(Lighting, "ExposureCompensation", LitExposure)
 		end
 
 		if not Correction then
 			return
 		end
 
-		local Brightness = States["World/Brightness"].Value
-		local Contrast = States["World/Contrast"].Value
-		local Saturation = States["World/Saturation"].Value
-		local Tint = States["World/ColorTint"]
+		Brightness = States["World/Brightness"].Value
+		Contrast = States["World/Contrast"].Value
+		Saturation = States["World/Saturation"].Value
+		Tint = States["World/ColorTint"]
 
 		-- a dark grade darkens the night as much as the light does, so Fullbright lifts it too
 		if Full.Value or Brightness ~= 0 then
-			Set(Correction, "Brightness", function(Original)
-				return Original + (math.max(Original, 0) - Original) * Strength + Brightness
-			end)
+			Set(Correction, "Brightness", GradeBrightness)
 		end
 
 		if Full.Value or Contrast ~= 0 then
-			Set(Correction, "Contrast", function(Original)
-				return Original + (math.min(Original, 0) - Original) * Strength + Contrast
-			end)
+			Set(Correction, "Contrast", GradeContrast)
 		end
 
 		if Full.Value or Tint.Value then
-			Set(Correction, "TintColor", function(Original)
-				return if Tint.Value then Tint.Color.Value else Original:Lerp(White, Strength)
-			end)
+			Set(Correction, "TintColor", GradeTint)
 		end
 
 		if Saturation ~= 0 then
-			Set(Correction, "Saturation", function(Original)
-				return math.clamp(Original + Saturation, -1, 1)
-			end)
+			Set(Correction, "Saturation", GradeSaturation)
 		end
 	end
 

@@ -265,8 +265,12 @@ return function(self)
 	local Killer = nil
 	local Label = nil
 
+	local LabelShown = false
+	local LabelStuds = nil
+
 	local function HideLabel()
-		if Label then
+		if LabelShown then
+			LabelShown = false
 			Label.Visible = false
 		end
 	end
@@ -334,10 +338,17 @@ return function(self)
 			Label.Outline = true
 			Label.Size = 14
 		end
-		Label.Text = `YOUR KILLER [{math.round((Head.Position - Camera.CFrame.Position).Magnitude)}]`
+		local Studs = math.round((Head.Position - Camera.CFrame.Position).Magnitude)
+		if Studs ~= LabelStuds then
+			LabelStuds = Studs
+			Label.Text = `YOUR KILLER [{Studs}]`
+		end
 		Label.Color = States["Visuals/Players/Killer"].Color.Value
 		Label.Position = Vector2.new(Screen.X, Screen.Y - 14)
-		Label.Visible = true
+		if not LabelShown then
+			LabelShown = true
+			Label.Visible = true
+		end
 	end))
 
 	Tracker.Connection(Players.PlayerRemoving:Connect(function(Player)

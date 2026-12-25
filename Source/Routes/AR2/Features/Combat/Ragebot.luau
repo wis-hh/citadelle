@@ -137,7 +137,11 @@ return function(self)
 			Bodies = RaycastParams.new()
 			Bodies.FilterType = Enum.RaycastFilterType.Include
 		end
-		Bodies.FilterDescendantsInstances = { workspace:FindFirstChild("Characters"), workspace:FindFirstChild("Zombies") }
+		-- once for a whole answer, not for every path traced
+		if not Shot.Listed then
+			Shot.Listed = true
+			Bodies.FilterDescendantsInstances = { workspace:FindFirstChild("Characters"), workspace:FindFirstChild("Zombies") }
+		end
 
 		local From = Shot.From
 		local Direction = (Point - From).Unit
@@ -170,15 +174,30 @@ return function(self)
 				continue
 			end
 
-			local Points = { Part.Position }
-			if Edged[Name] and Shot.Multipoint > 0 then
-				local Out = Shot.Multipoint / EdgePlace
-				for _, Point in Game.Edges(Part, Shot.From) do
-					table.insert(Points, Part.Position + (Point - Part.Position) * Out)
-				end
-			end
+			-- the middle first; the edges are only worked out when it is covered
+			local Edges = nil
+			local Last = 1
+			local Index = 0
 
-			for Index, Point in Points do
+			while Index < Last do
+				Index += 1
+				local Point = Part.Position
+
+				if Index == 1 then
+					if Edged[Name] and Shot.Multipoint > 0 then
+						Last = 2
+					end
+				else
+					if not Edges then
+						Edges = Game.Edges(Part, Shot.From)
+						Last = #Edges + 1
+						if #Edges == 0 then
+							break
+						end
+					end
+					Point += (Edges[Index - 1] - Part.Position) * (Shot.Multipoint / EdgePlace)
+				end
+
 				if Shot.Traces >= Budget then
 					return Best, BestOffset, BestChance
 				end
@@ -543,9 +562,7 @@ return function(self)
 			if Game.Holster then
 				Game.Holster.Prefer(nil)
 			end
-			if Base.RageCard and States["Combat/Rage/Panel"].Value then
-				Base.RageCard:Set({ Rows = { { "State", "Ragebot off" } } })
-			end
+			Show("Ragebot off", nil, nil)
 			return
 		end
 

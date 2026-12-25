@@ -5,7 +5,10 @@ local Skins = require("../../Skins")
 local States = Base.Flags
 
 local StepName = "Citadelle Cosmetics"
-local ListEvery = 0.5 -- seconds between looks at what the clothes, hair and weapon are made of
+
+-- What hides hair, a face or a texture. As good as 1 to the eye, but not the 1 the game hides those with, so that the game
+-- hiding one meanwhile can be told apart and is what is given back
+local Unseen = 0.9995
 
 -- the limbs, as the game names them (Libraries/Wardrobe.lua). The character object has no list of them: the animator
 -- keeps one, but the model itself is all that is needed.
@@ -34,13 +37,15 @@ return function(self)
 		Outfit = {}, -- your real gear, out of the way of a character skin
 	}
 
+	-- the part's entry, and its transparency as it is now
 	local function Entered(Group, Part)
 		local Entry = Group[Part]
+		local Current = Part.Transparency
 
 		if not Entry then
 			-- painted already: what it had before the paint is its own, not what the paint shows now
 			local Painted = if Group == Groups.Outfit or Group == Groups.Hidden then Groups.Body[Part] else nil
-			Entry = { Transparency = if Painted then Painted.Transparency else Part.Transparency }
+			Entry = { Transparency = if Painted then Painted.Transparency else Current }
 
 			-- what hides a part only ever changes its transparency. Saving its colour here would save the paint it may be
 			-- wearing, and hand that back as its own
@@ -51,50 +56,71 @@ return function(self)
 			Group[Part] = Entry
 			Entry.Gone = Part.Destroying:Connect(function()
 				Group[Part] = nil
+				if Entry.Mesh then
+					Skins.Bared[Entry.Mesh] = nil
+				end
 			end)
-		elseif Entry.Wrote == nil or Part.Transparency ~= Entry.Wrote then
+		elseif Current ~= Entry.Wrote then
 			-- not what was written last: the game changed it (hiding a limb, a magazine). That is the value to give back
-			Entry.Transparency = Part.Transparency
+			Entry.Transparency = Current
 		end
 
-		return Entry
+		return Entry, Current
+	end
+
+	-- the texture taken off a SpecialMesh, back on it
+	local function Retexture(Entry)
+		local Mesh = Entry.Mesh
+		if Mesh and Skins.Bared[Mesh] then
+			Mesh.TextureId = Skins.Bared[Mesh]
+			Skins.Bared[Mesh] = nil
+		end
+		Entry.Mesh = nil
+	end
+
+	local function GiveBack(Group, Part, Entry)
+		Group[Part] = nil
+		Entry.Gone:Disconnect()
+		Retexture(Entry)
+
+		if Part.Parent then
+			pcall(function()
+				-- anything else on it than what was written here is newer, and the game's own
+				if Entry.Shown or Part.Transparency == Entry.Wrote then
+					Part.Transparency = Entry.Transparency
+				end
+
+				if Entry.Color then
+					Part.Color, Part.Material = Entry.Color, Entry.Material
+				end
+
+				if Entry.TextureID then
+					Part.TextureID = Entry.TextureID
+				end
+
+				if Entry.Removed then
+					for _, Appearance in Entry.Removed do
+						Appearance.Parent = Part
+					end
+				end
+			end)
+		end
 	end
 
 	local function Restore(Group)
 		for Part, Entry in Group do
-			Entry.Gone:Disconnect()
-
-			if Part.Parent then
-				pcall(function()
-					Part.Transparency = Entry.Transparency
-
-					if Entry.Color then
-						Part.Color, Part.Material = Entry.Color, Entry.Material
-					end
-
-					if Entry.TextureID then
-						Part.TextureID = Entry.TextureID
-					end
-
-					if Entry.Removed then
-						for _, Appearance in Entry.Removed do
-							Appearance.Parent = Part
-						end
-					end
-				end)
-			end
+			GiveBack(Group, Part, Entry)
 		end
-
-		table.clear(Group)
 	end
 
 	local function Paint(Group, Part, Color, Material, Transparency, Plain)
-		-- gone meanwhile (the lists are up to half a second old), or out of sight under a character skin
-		if not Part.Parent or Groups.Outfit[Part] then
+		-- gone meanwhile, or out of sight under a character skin
+		local Covered = Groups.Outfit[Part]
+		if (not Group[Part] and not Part.Parent) or (Covered and not Covered.Shown) then
 			return
 		end
 
-		local Entry = Entered(Group, Part)
+		local Entry, Current = Entered(Group, Part)
 
 		-- hidden by the game, and so left hidden
 		if Entry.Transparency >= 0.99 then
@@ -111,12 +137,12 @@ return function(self)
 		end
 
 		local Wanted = math.max(Entry.Transparency, Transparency)
-		if Part.Transparency ~= Wanted then
-			Part.Transparency = Wanted
-		end
 		-- read back, not Wanted: the property holds less precision than a Lua number (0.35 comes back as 0.3499999...), and
 		-- comparing with what was asked for would take our own value for the game's and give it back as the original
-		Entry.Wrote = Part.Transparency
+		if Current ~= Entry.Wrote or Wanted ~= Entry.Asked then
+			Part.Transparency = Wanted
+			Entry.Wrote, Entry.Asked = Part.Transparency, Wanted
+		end
 
 		-- textures come back when Plain is turned off while the paint stays on
 		if not Plain and Entry.Plain then
@@ -129,11 +155,16 @@ return function(self)
 				for _, Appearance in Entry.Removed or {} do
 					Appearance.Parent = Part
 				end
+
+				Retexture(Entry)
 			end)
 			Entry.TextureID, Entry.Removed = nil, nil
 		end
 
-		if Plain and not Entry.Plain and Part:IsA("MeshPart") then
+		if Plain and not Entry.Plain and not Part:IsA("MeshPart") then
+			-- the older parts are drawn by a SpecialMesh, which has a texture of its own
+			Entry.Plain, Entry.Mesh = true, Part:FindFirstChildOfClass("SpecialMesh")
+		elseif Plain and not Entry.Plain then
 			Entry.Plain, Entry.Removed = true, {}
 
 			if Part.TextureID ~= "" then
@@ -150,47 +181,108 @@ return function(self)
 				end
 			end
 		end
-	end
 
-	local function Hide(Part, Group)
-		local Entry = Entered(Group or Groups.Hidden, Part)
-
-		if Part.Transparency < 1 then
-			Part.Transparency = 1
-		end
-		Entry.Wrote = Part.Transparency
-	end
-
-	-- the parts and decals under a folder of the character, looked for twice a second
-	local Lists = {}
-
-	-- A list is also made again the moment something is added under its folder, so a gun that was just taken out is
-	-- painted on the frame it appears, not up to ListEvery seconds later.
-	local function Listed(Name, Folder, Now)
-		local List = Lists[Name]
-
-		if not List or List.Folder ~= Folder or List.Dirty or Now - List.At > ListEvery then
-			if List and List.Connection then
-				List.Connection:Disconnect()
+		-- looked at every frame: a skin put on meanwhile writes its own texture, which is then the one to give back
+		local Mesh = Entry.Mesh
+		if Mesh and Mesh.TextureId ~= "" then
+			-- where the game keeps the first one (Libraries/GunBuilder.lua), or a skin put on now would note an empty one
+			if not Mesh:GetAttribute("OriginalTextureId") then
+				Mesh:SetAttribute("OriginalTextureId", Mesh.TextureId)
 			end
 
-			List = { Folder = Folder, At = Now, Items = {}, Dirty = false }
+			Skins.Bared[Mesh] = Mesh.TextureId
+			Mesh.TextureId = ""
+		end
+	end
+
+	-- A texture lying on a weapon's part, which is what a skin is made of. How see-through it is, is its own: the part
+	-- under it does not change that
+	local function PaintTexture(Texture, Transparency, Plain)
+		local Known = Groups.Gun[Texture]
+		if not Known and not Texture.Parent then
+			return
+		end
+
+		local Before = Known and Known.Wrote
+		local Entry, Current = Entered(Groups.Gun, Texture)
+
+		-- a skin's textures are made as see-through as the part is at that moment, which can be the paint's doing
+		if Current ~= Before then
+			local Under = Groups.Gun[Texture.Parent]
+			if Under and Current == Under.Wrote then
+				Entry.Transparency = Under.Transparency
+			end
+		end
+
+		if Entry.Transparency >= 0.99 then
+			Entry.Wrote = nil
+			return
+		end
+
+		local Wanted = if Plain then Unseen else math.max(Entry.Transparency, Transparency)
+		if Current ~= Entry.Wrote or Wanted ~= Entry.Asked then
+			Texture.Transparency = Wanted
+			Entry.Wrote, Entry.Asked = Texture.Transparency, Wanted
+		end
+	end
+
+	local function Hide(Part, Group, Value)
+		local Entry, Current = Entered(Group or Groups.Hidden, Part)
+
+		if Current ~= Entry.Wrote then
+			Part.Transparency = Value or 1
+			Entry.Wrote = Part.Transparency
+		end
+	end
+
+	-- the parts and decals under a folder of the character, and of those the parts and the textures
+	local Lists = {}
+
+	local function Forget(Name)
+		local List = Lists[Name]
+		if List and List.Added then
+			List.Added:Disconnect()
+			List.Removing:Disconnect()
+		end
+		Lists[Name] = nil
+	end
+
+	-- A list is only made again when something was added or removed under its folder, on the frame it happens: a gun that was
+	-- just taken out is painted as it appears. It is a new table each time, so that a change can be told by it.
+	local function Listed(Name, Folder)
+		local List = Lists[Name]
+
+		if not List or List.Folder ~= Folder or List.Dirty then
+			Forget(Name)
+
+			List = { Folder = Folder, Items = {}, Parts = {}, Textures = {}, Dirty = false }
 			Lists[Name] = List
 
 			if Folder then
-				for _, Item in Folder:GetDescendants() do
-					if Item:IsA("BasePart") or Item:IsA("Decal") or Item:IsA("Texture") then
-						table.insert(List.Items, Item)
+				local function Changed(Item)
+					if Item:IsA("BasePart") or Item:IsA("Decal") then
+						List.Dirty = true
 					end
 				end
 
-				List.Connection = Folder.DescendantAdded:Connect(function()
-					List.Dirty = true
-				end)
+				for _, Item in Folder:GetDescendants() do
+					if Item:IsA("BasePart") then
+						table.insert(List.Items, Item)
+						table.insert(List.Parts, Item)
+					elseif Item:IsA("Decal") then
+						table.insert(List.Items, Item)
+						if Item:IsA("Texture") then
+							table.insert(List.Textures, Item)
+						end
+					end
+				end
+
+				List.Added = Folder.DescendantAdded:Connect(Changed)
+				List.Removing = Folder.DescendantRemoving:Connect(Changed)
 			end
 		end
 
-		return List.Items
+		return List.Items, List.Parts, List.Textures
 	end
 
 	--// Costume
@@ -451,23 +543,21 @@ return function(self)
 	end
 
 	-- everything the costume replaces is hidden (limbs, face, hair, clothes, gear), and what is put back is put back
-	local function HideReal(Model, Limbs, Now)
+	local function HideReal(Model, Limbs)
 		for Name, Part in Limbs do
-			if Part:IsA("BasePart") then
-				Hide(Part)
+			Hide(Part)
 
-				local Face = Name == "Head" and Part:FindFirstChild("Face")
-				if Face then
-					Hide(Face)
-				end
+			local Face = Name == "Head" and Part:FindFirstChild("Face")
+			if Face then
+				Hide(Face, nil, Unseen)
 			end
 		end
 
-		for _, Item in Listed("Hair", Model:FindFirstChild("Hair"), Now) do
-			Hide(Item)
+		for _, Item in Listed("Hair", Model:FindFirstChild("Hair")) do
+			Hide(Item, nil, Unseen)
 		end
 
-		for _, Item in Listed("Equipment", Model:FindFirstChild("Equipment"), Now) do
+		for _, Item in Listed("Equipment", Model:FindFirstChild("Equipment")) do
 			Hide(Item)
 		end
 	end
@@ -476,10 +566,139 @@ return function(self)
 	-- The item's model is welded to your limbs the way the game dresses a character (Libraries/Wardrobe.lua), but it
 	-- lives in the camera like the costume: nothing is added to the character, and nothing about it can collide or be hit.
 	-- What you really wear in that slot is made see-through while it is on.
-	local Outfit = nil -- { For, Signed, Folder, Parts = { { Part, Mirror } } }
+	-- { For, Choices, Folder, Parts = { { Part, Mirror } }, Slots, and what it hides: Limbs, Hat, Hair, Face, Hides }
+	local Outfit = nil
+
+	-- whether something worn in this slot is taken over by a character skin. The two accessory slots are "Accessory1" and
+	-- "Accessory2"
+	local function Replaced(Slot)
+		return type(Slot) == "string" and Outfit.Slots[(string.gsub(Slot, "%d+$", ""))] == true
+	end
+
+	-- What clothes hide of the body under them, by the game's own rules (Libraries/Wardrobe.lua, resolveLimbHiding and
+	-- resolveAttributes). For what you really wear, or (Skinned) for what is seen: the same with the character skins in
+	-- the place of the gear they replace.
+	local function Hiding(Skinned)
+		local Model = Outfit.For
+		local Limbs = if Skinned then table.clone(Outfit.Limbs) else {}
+		local Hat, Hair, Face = Skinned and Outfit.Hat, Skinned and Outfit.Hair, Skinned and Outfit.Face
+		local Equipment, Bin = Model:FindFirstChild("Equipment"), Model:FindFirstChild("Hair")
+
+		for _, Item in if Equipment then Equipment:GetChildren() else {} do
+			local Slot = Item:GetAttribute("EquipSlot")
+			if Skinned and Replaced(Slot) then
+				continue
+			end
+
+			if Item:IsA("Model") then
+				-- 3D clothing is a model per limb
+				for _, Piece in if string.find(Item.Name, "3D Clothing", 1, true) then Item:GetChildren() else { Item } do
+					if Piece:GetAttribute("HidesLimb") and Piece.PrimaryPart then
+						Limbs[Piece.PrimaryPart.Name] = true
+					end
+				end
+			end
+
+			local Rule = Outfit.Hides[Item:GetAttribute("ItemName") or Item.Name]
+			Hat = Hat or Slot == "Hat"
+			Hair = Hair or (Rule and Rule.Hair)
+			Face = Face or (Rule and Rule.Face)
+		end
+
+		-- some hair is made to show under a hat, unless the item says otherwise
+		local Under = Hat and Bin and Bin:GetAttribute("VisibleUnderHats")
+		return { Limbs = Limbs, Hair = (Hair or (Hat and not Under)) == true, Face = Face == true }
+	end
+
+	-- Shown by this though the game hides it. What to give back is worked out again: the game showing it meanwhile writes
+	-- the same 0 as this, so it cannot be told from the part. The game hides limbs with 0.999 and the rest with 1.
+	local function Unshow(Part, Entry, Real)
+		local Limb = Part.Parent == Outfit.For
+		local Hidden = if Limb then Real.Limbs[Part.Name] elseif Part:IsA("Decal") then Real.Face else Real.Hair
+		Entry.Transparency = if not Hidden then 0 elseif Limb then 0.999 else 1
+
+		-- the paint took the 0 for the part's own
+		local Painted = Groups.Body[Part]
+		if Painted then
+			Painted.Transparency, Painted.Wrote = Entry.Transparency, Entry.Transparency
+		end
+	end
+
+	-- What the character skins hide or show differently from what you really wear: part -> true (hidden) or false (shown).
+	-- Only made again when your real gear or hair changes.
+	local function Settle(Gear, Hair)
+		local Model, Real, Seen = Outfit.For, Hiding(false), Hiding(true)
+		local Before, Forced = Outfit.Forced, {}
+		Outfit.Gear, Outfit.HairItems, Outfit.Forced, Outfit.Covered = Gear, Hair, Forced, {}
+
+		for _, Set in { Real.Limbs, Seen.Limbs } do
+			for Name in Set do
+				local Limb = Model:FindFirstChild(Name)
+				if Limb and Real.Limbs[Name] ~= Seen.Limbs[Name] then
+					Forced[Limb] = Seen.Limbs[Name] == true
+				end
+			end
+		end
+
+		if Real.Hair ~= Seen.Hair then
+			for _, Item in Hair do
+				if Item:IsA("BasePart") then
+					Forced[Item] = Seen.Hair
+				end
+			end
+		end
+
+		local Head = Real.Face ~= Seen.Face and Model:FindFirstChild("Head")
+		local Face = Head and Head:FindFirstChild("Face")
+		if Face then
+			Forced[Face] = Seen.Face
+		end
+
+		for Part, Hidden in Before do
+			local Entry = Groups.Outfit[Part]
+			if Entry and Forced[Part] ~= Hidden then
+				if Entry.Shown then
+					Unshow(Part, Entry, Real)
+				end
+				GiveBack(Groups.Outfit, Part, Entry)
+			end
+		end
+
+		-- your real gear in the slots that are taken over
+		local Equipment = Model:FindFirstChild("Equipment")
+		for _, Part in Gear do
+			local Item = Part
+			while Item.Parent and Item.Parent ~= Equipment do
+				Item = Item.Parent
+			end
+
+			if Replaced(Item:GetAttribute("EquipSlot")) then
+				table.insert(Outfit.Covered, Part)
+			end
+		end
+	end
+
+	-- 0 is written over what the game hides it with, but not over what the body paint makes of it
+	local function Show(Part)
+		local Entry, Current = Entered(Groups.Outfit, Part)
+		local Painted = Groups.Body[Part]
+
+		Entry.Shown = true
+		if Current ~= Entry.Wrote and not (Painted and Current == Painted.Wrote) then
+			Part.Transparency = 0
+			Entry.Wrote = 0
+		end
+	end
 
 	local function Undress()
 		if Outfit then
+			local Real = Hiding(false)
+			for Part, Entry in Groups.Outfit do
+				if Entry.Shown then
+					Unshow(Part, Entry, Real)
+				end
+			end
+
 			Outfit.Folder:Destroy()
 			Outfit = nil
 		end
@@ -493,6 +712,10 @@ return function(self)
 		if not Limb then
 			Piece:Destroy()
 			return
+		end
+
+		if Piece:GetAttribute("HidesLimb") then
+			Made.Limbs[Limb.Name] = true
 		end
 
 		local Parts = {}
@@ -529,7 +752,7 @@ return function(self)
 		end
 	end
 
-	local function Dress(Model, Choices, Signed)
+	local function Dress(Model, Choices)
 		local Wearables = Skins.Wearables()
 		if not Wearables then
 			return nil
@@ -537,7 +760,10 @@ return function(self)
 
 		local Folder = Instance.new("Folder")
 		Folder.Name = "Citadelle Outfit"
-		local Made = { For = Model, Signed = Signed, Folder = Folder, Parts = {}, Slots = {} }
+		local Made = {
+			For = Model, Choices = Choices, Folder = Folder, Parts = {}, Slots = {}, Limbs = {}, Forced = {},
+			Hides = Wearables.Hides or {},
+		}
 
 		for Slot, Name in Choices do
 			for _, Item in Wearables[Slot] or {} do
@@ -554,7 +780,11 @@ return function(self)
 					end
 				end
 				if #Made.Parts > Before then
+					local Rule = Made.Hides[Item.Model]
 					Made.Slots[Slot] = true
+					Made.Hat = Made.Hat or Slot == "Hat"
+					Made.Hair = Made.Hair or (Rule and Rule.Hair)
+					Made.Face = Made.Face or (Rule and Rule.Face)
 				end
 				break
 			end
@@ -564,7 +794,7 @@ return function(self)
 		return Made
 	end
 
-	local function DressStep(Model, Costumed, Now)
+	local function DressStep(Model, Costumed)
 		local Choices = Skins.Outfit()
 		if Costumed or not next(Choices) then
 			if Outfit or next(Groups.Outfit) then
@@ -573,32 +803,28 @@ return function(self)
 			return
 		end
 
-		local Signed = {}
-		for Slot, Name in Choices do
-			table.insert(Signed, `{Slot}={Name}`)
-		end
-		table.sort(Signed)
-		Signed = table.concat(Signed, ";")
-
-		if not Outfit or Outfit.For ~= Model or Outfit.Signed ~= Signed or Outfit.Folder.Parent ~= workspace.CurrentCamera then
+		-- choosing makes a new table each time
+		if not Outfit or Outfit.For ~= Model or Outfit.Choices ~= Choices or Outfit.Folder.Parent ~= workspace.CurrentCamera then
 			Undress()
-			Outfit = Dress(Model, Choices, Signed)
+			Outfit = Dress(Model, Choices)
 			if not Outfit then
 				return
 			end
 		end
 
-		local Equipment = Model:FindFirstChild("Equipment")
-		for _, Part in Listed("Equipment", Equipment, Now) do
-			local Item = Part
-			while Item.Parent and Item.Parent ~= Equipment do
-				Item = Item.Parent
-			end
+		local Gear, Hair = Listed("Equipment", Model:FindFirstChild("Equipment")), Listed("Hair", Model:FindFirstChild("Hair"))
+		if Outfit.Gear ~= Gear or Outfit.HairItems ~= Hair then
+			Settle(Gear, Hair)
+		end
 
-			-- the two accessory slots are "Accessory1" and "Accessory2"
-			local Slot = Item:GetAttribute("EquipSlot")
-			if type(Slot) == "string" and Outfit.Slots[(string.gsub(Slot, "%d+$", ""))] then
-				Hide(Part, Groups.Outfit)
+		for _, Part in Outfit.Covered do
+			Hide(Part, Groups.Outfit)
+		end
+		for Part, Hidden in Outfit.Forced do
+			if Hidden then
+				Hide(Part, Groups.Outfit, Unseen)
+			else
+				Show(Part)
 			end
 		end
 
@@ -612,10 +838,24 @@ return function(self)
 	end
 
 	local Limbs, Found, FoundAt, Missing = {}, nil, 0, false
+	local PaintedFolders = { "Hair", "Equipment" } -- with the skin, when clothes are painted too
 	local Told = false -- the notice that the model is loading, said once
 
 	--// Every frame, after the game has written the character for it
 	local function Step()
+		local Wanted = States["Cosmetics/Steve"].Value
+		local Body, Gun = States["Cosmetics/Body/Enabled"], States["Cosmetics/Gun/Enabled"]
+
+		-- the common case: nothing is on, and nothing is left to put back
+		if not (Wanted or Body.Value or Gun.Value or Costume or Outfit or next(Skins.Outfit()))
+			and not (next(Groups.Body) or next(Groups.Gun) or next(Groups.Hidden) or next(Groups.Outfit)) then
+			Failed = nil
+			for Name in Lists do
+				Forget(Name)
+			end
+			return
+		end
+
 		local Current = Game.Classes.Players.get()
 		local Character = Current and Current.Character
 		local Model = Character and not Character.Destroyed and Character.Instance
@@ -635,7 +875,7 @@ return function(self)
 			for _, Name in LimbNames do
 				local Limb = Model:FindFirstChild(Name)
 
-				if Limb then
+				if Limb and Limb:IsA("BasePart") then
 					Limbs[Name] = Limb
 				else
 					Missing = true
@@ -644,7 +884,6 @@ return function(self)
 		end
 
 		--// Costume
-		local Wanted = States["Cosmetics/Steve"].Value
 		-- what it was built with, so that it is built again when the menu changes it
 		local Signed = Wanted and string.format("%.2f|%.2f", States["Cosmetics/Steve/Size"].Value, States["Cosmetics/Steve/Height"].Value)
 
@@ -685,12 +924,15 @@ return function(self)
 			if next(Groups.Body) then
 				Restore(Groups.Body)
 			end
+			if Outfit then
+				Undress()
+			end
 
 			if Costume.Folder.Parent ~= workspace.CurrentCamera then
 				Costume.Folder.Parent = workspace.CurrentCamera
 			end
 
-			HideReal(Model, Limbs, Now)
+			HideReal(Model, Limbs)
 
 			-- fades like the limb it is welded to: first person hides the head and the body, not the arms. The body is
 			-- also hidden whenever the camera is inside it, so it can never close the view in.
@@ -709,11 +951,9 @@ return function(self)
 		end
 
 		--// Character skins
-		DressStep(Model, Costume ~= nil, Now)
+		DressStep(Model, Costume ~= nil)
 
 		--// Body
-		local Body = States["Cosmetics/Body/Enabled"]
-
 		if Body.Value and not Costume then
 			local Color = Body.Color.Value
 
@@ -725,17 +965,14 @@ return function(self)
 			local Transparency = States["Cosmetics/Body/Transparency"].Value
 
 			for _, Part in Limbs do
-				if Part:IsA("BasePart") then
-					Paint(Groups.Body, Part, Color, Material, Transparency, false)
-				end
+				Paint(Groups.Body, Part, Color, Material, Transparency, false)
 			end
 
 			if States["Cosmetics/Body/Clothes"].Value then
-				for _, Folder in { "Hair", "Equipment" } do
-					for _, Item in Listed(Folder, Model:FindFirstChild(Folder), Now) do
-						if Item:IsA("BasePart") then
-							Paint(Groups.Body, Item, Color, Material, Transparency, false)
-						end
+				for _, Name in PaintedFolders do
+					local _, Parts = Listed(Name, Model:FindFirstChild(Name))
+					for _, Part in Parts do
+						Paint(Groups.Body, Part, Color, Material, Transparency, false)
 					end
 				end
 
@@ -748,8 +985,6 @@ return function(self)
 		end
 
 		--// Weapon
-		local Gun = States["Cosmetics/Gun/Enabled"]
-
 		if Gun.Value then
 			local Color = Gun.Color.Value
 
@@ -761,10 +996,12 @@ return function(self)
 			local Transparency = States["Cosmetics/Gun/Transparency"].Value
 			local Plain = States["Cosmetics/Gun/Plain"].Value
 
-			for _, Item in Listed("Equipped", Model:FindFirstChild("Equipped"), Now) do
-				if Item:IsA("BasePart") then
-					Paint(Groups.Gun, Item, Color, Material, Transparency, Plain)
-				end
+			local _, Parts, Textures = Listed("Equipped", Model:FindFirstChild("Equipped"))
+			for _, Part in Parts do
+				Paint(Groups.Gun, Part, Color, Material, Transparency, Plain)
+			end
+			for _, Texture in Textures do
+				PaintTexture(Texture, Transparency, Plain)
 			end
 		elseif next(Groups.Gun) then
 			Restore(Groups.Gun)
@@ -787,10 +1024,8 @@ return function(self)
 	Base.OnCleanup(function()
 		pcall(RunService.UnbindFromRenderStep, RunService, StepName)
 
-		for _, List in Lists do
-			if List.Connection then
-				List.Connection:Disconnect()
-			end
+		for Name in Lists do
+			Forget(Name)
 		end
 		DestroyCostume()
 		Undress()

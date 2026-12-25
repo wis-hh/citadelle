@@ -10,6 +10,7 @@ local Snap = 0.6 -- how far under it your feet may be and still step up onto it
 local HeadRoom = 5 -- the height of a character: the room it takes to come up out of the water
 local SettleTime = 0.6 -- standing in the water this long before you are brought up
 local PutBackWithin = 4 -- seconds: a put-back this soon after walking on water is put down to it
+local ListEvery = 0.25 -- seconds between looks at what the rays are to see: every water part there is, and the folders
 
 -- Water is something you go through (tag "Water Part", Workspace.Map.Water) with a floor under it tagged "Swim
 -- Surface": swimming is nothing but standing on that floor (Configs/Character moveStateSolve). Walking on water is a
@@ -27,9 +28,10 @@ return function(self)
 	local Blocked = false -- the server put you back: off until you have been on land
 
 	local function Remove()
-		if Floor then
-			Floor.Parent = nil
+		if not Floor or not Floor.Parent then
+			return
 		end
+		Floor.Parent = nil
 
 		for _, Link in Links do
 			Link:Destroy()
@@ -37,27 +39,55 @@ return function(self)
 		table.clear(Links)
 	end
 
-	-- the height of the water's surface at Position, nil when there is none under it
-	local function WaterTop(Position)
-		local Params = RaycastParams.new()
-		Params.FilterType = Enum.RaycastFilterType.Include
+	local WaterParams = RaycastParams.new()
+	WaterParams.FilterType = Enum.RaycastFilterType.Include
+
+	local SolidParams = RaycastParams.new()
+	SolidParams.FilterType = Enum.RaycastFilterType.Exclude
+	SolidParams.RespectCanCollide = true
+	SolidParams.IgnoreWater = true
+
+	local BoatParams = OverlapParams.new()
+	BoatParams.FilterType = Enum.RaycastFilterType.Include
+
+	local ListedFor, ListedAt = nil, 0
+
+	local function List(Character)
+		if ListedFor == Character and os.clock() - ListedAt < ListEvery then
+			return
+		end
+		ListedFor, ListedAt = Character, os.clock()
 
 		local Include = CollectionService:GetTagged("Water Part")
+		local Exclude = table.clone(Include)
+
 		-- terrain water counts too, as in the game's own water test (Placed Explosive isWaterHit)
 		table.insert(Include, workspace.Terrain)
 
 		local Map = workspace:FindFirstChild("Map")
-		local Folder = Map and Map:FindFirstChild("Water")
-		if Folder then
-			table.insert(Include, Folder)
+		local Water = Map and Map:FindFirstChild("Water")
+		if Water then
+			table.insert(Include, Water)
 		end
-		Params.FilterDescendantsInstances = Include
+		WaterParams.FilterDescendantsInstances = Include
 
+		table.insert(Exclude, Character.Instance)
+		for _, Name in { "Effects", "Characters", "Zombies", "Corpses" } do
+			local Folder = workspace:FindFirstChild(Name)
+			if Folder then
+				table.insert(Exclude, Folder)
+			end
+		end
+		SolidParams.FilterDescendantsInstances = Exclude
+	end
+
+	-- the height of the water's surface at Position, nil when there is none under it
+	local function WaterTop(Position)
 		local From = Position + Vector3.new(0, 8, 0)
 
 		-- the water folder holds other parts than water, they are passed through (as Libraries/Throwables does)
 		for _ = 1, 4 do
-			local Hit = workspace:Raycast(From, Vector3.new(0, -500, 0), Params)
+			local Hit = workspace:Raycast(From, Vector3.new(0, -500, 0), WaterParams)
 			if not Hit then
 				return nil
 			end
@@ -77,24 +107,14 @@ return function(self)
 	end
 
 	-- a ray that sees what a character can stand on or bump into, water and our own floor left out
-	local function Solid(Character, From, Direction)
-		local Exclude = CollectionService:GetTagged("Water Part")
-		table.insert(Exclude, Character.Instance)
+	local function Solid(From, Direction)
+		return workspace:Raycast(From, Direction, SolidParams)
+	end
 
-		for _, Name in { "Effects", "Characters", "Zombies", "Corpses" } do
-			local Folder = workspace:FindFirstChild(Name)
-			if Folder then
-				table.insert(Exclude, Folder)
-			end
-		end
-
-		local Params = RaycastParams.new()
-		Params.FilterType = Enum.RaycastFilterType.Exclude
-		Params.FilterDescendantsInstances = Exclude
-		Params.RespectCanCollide = true
-		Params.IgnoreWater = true
-
-		return workspace:Raycast(From, Direction, Params)
+	-- where the floor goes: Sink under the surface, but never into the ground under it
+	local function FloorTop(Surface, GroundY)
+		local Top = Surface - States["Misc/WaterWalk/Sink"].Value
+		return if GroundY then math.max(Top, GroundY + 0.1) else Top
 	end
 
 	-- the floor is not to shove a boat whose hull it passes through
@@ -104,11 +124,9 @@ return function(self)
 			return
 		end
 
-		local Params = OverlapParams.new()
-		Params.FilterType = Enum.RaycastFilterType.Include
-		Params.FilterDescendantsInstances = { Vehicles }
+		BoatParams.FilterDescendantsInstances = { Vehicles }
 
-		for _, Part in workspace:GetPartBoundsInBox(Floor.CFrame, Floor.Size + Vector3.new(4, 4, 4), Params) do
+		for _, Part in workspace:GetPartBoundsInBox(Floor.CFrame, Floor.Size + Vector3.new(4, 4, 4), BoatParams) do
 			if not Links[Part] then
 				local Link = Instance.new("NoCollisionConstraint")
 				Link.Part0 = Floor
@@ -137,24 +155,27 @@ return function(self)
 		end
 
 		-- the group of the floor under the water, which your character is known to collide with
-		Floor.CollisionGroup = if Ground then Ground.CollisionGroup else "Default"
+		local Group = if Ground then Ground.CollisionGroup else "Default"
+		if Floor.CollisionGroup ~= Group then
+			Floor.CollisionGroup = Group
+		end
 		Floor.CFrame = CFrame.new(Position.X, Top - 0.5, Position.Z)
 		Floor.Parent = Effects
 		Unhook()
 	end
 
 	local function Step()
+		if not States["Misc/WaterWalk/Enabled"].Value then
+			Since, Blocked = nil, false
+			return Remove()
+		end
+
 		local Current = Game.Classes.Players.get()
 		local Character = Current and Current.Character
 		local Root = Character and Character.RootPart
 
 		if Character ~= Owner then
 			Owner, Since, WalkedAt, Blocked = Character, nil, -math.huge, false
-		end
-
-		if not States["Misc/WaterWalk/Enabled"].Value then
-			Since, Blocked = nil, false
-			return Remove()
 		end
 
 		if not Root or not Root.Parent or Character.Health:Get() <= 0 then
@@ -186,7 +207,8 @@ return function(self)
 		local Position = Root.Position
 		local Feet = Position.Y - Stand
 
-		local Hit = Solid(Character, Position, Vector3.new(0, -500, 0))
+		List(Character)
+		local Hit = Solid(Position, Vector3.new(0, -500, 0))
 		local Ground = Hit and Hit.Instance
 		local GroundY = Hit and Hit.Position.Y
 		local Grounded = GroundY ~= nil and Feet - GroundY < 0.5
@@ -216,10 +238,7 @@ return function(self)
 			return Remove()
 		end
 
-		local Top = Surface - States["Misc/WaterWalk/Sink"].Value
-		if GroundY then
-			Top = math.max(Top, GroundY + 0.1)
-		end
+		local Top = FloorTop(Surface, GroundY)
 
 		-- a long fall ends in the water as it always does: the game plays no hard landing in water, and on a floor it would
 		local Limit = Game.Configs.Globals.FallDamageStart
@@ -233,7 +252,7 @@ return function(self)
 		if Feet < Top - 0.05 and not (Under and Feet >= Top - Snap) then
 			-- under a pier, or inside something that reaches below the water: nothing is put into you
 			local Rise = Top + HeadRoom - Position.Y
-			if Rise > 0 and Solid(Character, Position, Vector3.new(0, Rise, 0)) then
+			if Rise > 0 and Solid(Position, Vector3.new(0, Rise, 0)) then
 				Since = nil
 				return Remove()
 			end
@@ -275,8 +294,27 @@ return function(self)
 		return os.clock() - WalkedAt < 0.25
 	end
 
+	-- the height this floor would have you standing at below Position, nil where there would be none (Fly: what to set you
+	-- down on)
+	Game.WaterFloor = function(Position)
+		if not States["Misc/WaterWalk/Enabled"].Value or Blocked or not Owner then
+			return nil
+		end
+
+		List(Owner)
+		local Surface = WaterTop(Position)
+		local Hit = Surface and Solid(Position, Vector3.new(0, -500, 0))
+		local GroundY = Hit and Hit.Position.Y
+
+		if not Surface or (GroundY and GroundY >= Surface - 0.1) then
+			return nil
+		end
+
+		return FloorTop(Surface, GroundY)
+	end
+
 	Base.OnCleanup(function()
-		Game.OnWater = nil
+		Game.OnWater, Game.WaterFloor = nil, nil
 		Remove()
 		if Floor then
 			Floor:Destroy()

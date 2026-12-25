@@ -369,14 +369,21 @@ return function(self)
 				end
 
 				-- the colored pictures stay as they are unless the shot has its own color (Hit Color)
-				Tracer.Picture.Color = ColorSequence.new(if Picture.Colored then Tracer.Color or White else Color)
-				Tracer.Picture.Transparency = NumberSequence.new(1 - Opacity)
+				local Shown = if Picture.Colored then Tracer.Color or White else Color
+				if Tracer.ShownColor ~= Shown then
+					Tracer.ShownColor = Shown
+					Tracer.Picture.Color = ColorSequence.new(Shown)
+				end
+
+				if Tracer.ShownOpacity ~= Opacity then
+					Tracer.ShownOpacity = Opacity
+					Tracer.Picture.Transparency = NumberSequence.new(1 - Opacity)
+				end
 			end,
 		}
 	end
 
 	local function Spawn(From, To, Hit)
-		local Toggle = States["Combat/Tracers/Enabled"]
 		local Style = States["Combat/Tracers/Style"].Value
 		Style = Replaced[Style] or Style
 		local Thickness = States["Combat/Tracers/Thickness"].Value
@@ -478,16 +485,15 @@ return function(self)
 		table.insert(Active, Tracer)
 
 		-- keep the number of tracers on screen bounded when firing quickly
-		local function Cost()
-			local Total = 0
-			for _, Other in Active do
-				Total += #Other.Objects
-			end
-			return Total
+		local Cost = 0
+		for _, Other in Active do
+			Cost += #Other.Objects
 		end
 
-		while #Active > MaxTracers or (#Active > 1 and Cost() > MaxObjects) do
-			Remove(table.remove(Active, 1))
+		while #Active > MaxTracers or (#Active > 1 and Cost > MaxObjects) do
+			local Oldest = table.remove(Active, 1)
+			Cost -= #Oldest.Objects
+			Remove(Oldest)
 		end
 	end
 
@@ -540,18 +546,26 @@ return function(self)
 			if Custom then
 				Custom.Update(Tracer, Camera, Age, Color, Opacity)
 			elseif Style == "Beam" then
-				Tracer.Glow.Color = ColorSequence.new(Color)
-				Tracer.Core.Color = ColorSequence.new(Color:Lerp(White, 0.75))
-				Tracer.Glow.Transparency = NumberSequence.new({
-					NumberSequenceKeypoint.new(0, 1),
-					NumberSequenceKeypoint.new(0.3, 1 - Opacity * 0.55),
-					NumberSequenceKeypoint.new(1, 1 - Opacity * 0.8),
-				})
-				Tracer.Core.Transparency = NumberSequence.new({
-					NumberSequenceKeypoint.new(0, 1),
-					NumberSequenceKeypoint.new(0.3, 1 - Opacity * 0.8),
-					NumberSequenceKeypoint.new(1, 1 - Opacity),
-				})
+				-- it looks the same every frame until it fades
+				if Tracer.ShownColor ~= Color then
+					Tracer.ShownColor = Color
+					Tracer.Glow.Color = ColorSequence.new(Color)
+					Tracer.Core.Color = ColorSequence.new(Color:Lerp(White, 0.75))
+				end
+
+				if Tracer.ShownOpacity ~= Opacity then
+					Tracer.ShownOpacity = Opacity
+					Tracer.Glow.Transparency = NumberSequence.new({
+						NumberSequenceKeypoint.new(0, 1),
+						NumberSequenceKeypoint.new(0.3, 1 - Opacity * 0.55),
+						NumberSequenceKeypoint.new(1, 1 - Opacity * 0.8),
+					})
+					Tracer.Core.Transparency = NumberSequence.new({
+						NumberSequenceKeypoint.new(0, 1),
+						NumberSequenceKeypoint.new(0.3, 1 - Opacity * 0.8),
+						NumberSequenceKeypoint.new(1, 1 - Opacity),
+					})
+				end
 			elseif Style == "Lightning" and Tracer.Lightning then
 				-- a new picture and a slightly different width every few frames so it crackles
 				local Frame = math.floor(Age * 18)

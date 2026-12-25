@@ -17,22 +17,32 @@ return function(self)
 		-- one menu part that fails must not take the Settings tab, Unload and every feature with it
 		local Ok, Error = pcall(Module.Load, self)
 		if not Ok then
-			warn(`[Citadelle] menu {Module.Category}: {Error}`)
+			warn(`[Citadelle] menu {Module.Category}/{Module.Name}: {Error}`)
 			Base.Notify("Part of the menu failed to load, see the console (F9).", "info")
 		end
 	end
 
 	Base.AddSettings()
 
-	local HookThread = task.spawn(LoadHooks, self)
-	Base.OnCleanup(function()
-		task.cancel(HookThread)
-	end)
+	-- the rest loads without a part that fails (after a game update, say), and you are told that something is missing
+	local function Start(Name, Load)
+		local Thread = task.spawn(function()
+			local Ok, Error = xpcall(Load, debug.traceback, self)
+			if not Ok then
+				warn(`[Citadelle] {Name}: {Error}`)
+				Base.Notify("Part of the script failed to load, see the console (F9).", "info")
+			end
+		end)
+
+		Base.OnCleanup(function()
+			-- cancelling one that has finished or failed is nothing to report
+			pcall(task.cancel, Thread)
+		end)
+	end
+
+	Start("hooks", LoadHooks)
 
 	for _, Module in Modules.Features do
-		local Thread = task.spawn(Module.Load, self)
-		Base.OnCleanup(function()
-			task.cancel(Thread)
-		end)
+		Start(`{Module.Category}/{Module.Name}`, Module.Load)
 	end
 end

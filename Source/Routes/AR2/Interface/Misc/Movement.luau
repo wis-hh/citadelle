@@ -92,26 +92,13 @@ return function(self)
 		local Section = Teleport:Section({ Name = "To Player", Icon = "globe", Side = 1 })
 
 		-- the list's own button: kill you, and take you to the selected player once you have respawned, with the game's
-		-- own teleport. A jump right after a spawn is the one the server does not fight. Asked about once.
-		local Warned = false
-
+		-- own teleport. A jump right after a spawn is the one the server does not fight. Asked about every time, as it kills.
 		Section:PlayerList({
 			Name = "Teleport Players",
 			NoSave = true,
 			Actions = { "Teleport" },
 			Momentary = { "Teleport" },
 			Callback = function(Player)
-				local function Go()
-					if Game.Teleport then
-						Game.Teleport.Visit(Player)
-					end
-				end
-
-				if Warned then
-					Go()
-					return
-				end
-
 				Base.Window:Dialog({
 					Title = "Teleport",
 					Text = "To get you there, this kills you first (it keeps trying until the fall counts), and you lose what you carry. "
@@ -119,9 +106,8 @@ return function(self)
 					Confirm = "Kill And Teleport",
 					Cancel = "Cancel",
 					Callback = function(Accepted)
-						if Accepted then
-							Warned = true
-							Go()
+						if Accepted and Game.Teleport then
+							Game.Teleport.Visit(Player)
 						end
 					end,
 				})

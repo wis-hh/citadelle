@@ -121,6 +121,15 @@ return function(self)
 					Inside[Player] = nil
 				end
 			end
+
+			-- whoever left the server is forgotten
+			for _, Store in { Inside, Last } do
+				for Player in Store do
+					if not Player.Parent then
+						Store[Player] = nil
+					end
+				end
+			end
 		end
 	end)
 

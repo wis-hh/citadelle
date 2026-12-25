@@ -54,10 +54,12 @@ local function Turns(Item)
 end
 
 local function FindSpot(Board, Containers, Item, Allowed)
+	local Ways = Turns(Item)
+
 	for _, Container in Containers do
 		for Y = 1, Container.Height do
 			for X = 1, Container.Width do
-				for _, Turn in Turns(Item) do
+				for _, Turn in Ways do
 					if IsFree(Board, Container, X, Y, Turn.Width, Turn.Height, Item.Id) then
 						local Spot = { Container = Container.Id, X = X, Y = Y, Width = Turn.Width, Height = Turn.Height, Rotated = Turn.Rotated }
 						if not Allowed or Allowed(Spot) then

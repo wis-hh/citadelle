@@ -1,6 +1,5 @@
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
-local Players = game:GetService("Players")
 local Base = require("@core/Base")
 local Tracker = require("@core/Tracker")
 local Game = require("@routes/AR2/Game")
@@ -102,7 +101,12 @@ return function(self)
 			return
 		end
 
+		-- on its own the marker only has something to draw for a moment after a hit
 		local Now = os.clock()
+		if not Drawn and Now - HitTime >= math.max(States["Visuals/Crosshair/HitTime"].Value, 0.05) then
+			Kick, Spread = 0, 0
+			return
+		end
 
 		local Length = States["Visuals/Crosshair/Length"].Value
 		local Thickness = States["Visuals/Crosshair/Thickness"].Value

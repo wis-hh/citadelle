@@ -577,10 +577,12 @@ return function(self)
 	-- puts a mark's name in the list near it, or starts one
 	local function AddToList(Point, Mark, Distance, Color, Opacity, Height)
 		local List
+		-- read once: every list is compared with them
+		local X, Y = Point.X, Point.Y
 
 		for Index = 1, ListCount do
 			local Other = Lists[Index]
-			if math.abs(Other.X - Point.X) < ListReach and math.abs(Other.Y - Point.Y) < Height then
+			if math.abs(Other.X - X) < ListReach and math.abs(Other.Y - Y) < Height then
 				List = Other
 				break
 			end
@@ -594,7 +596,7 @@ return function(self)
 				Lists[ListCount] = List
 			end
 
-			List.X, List.Y, List.Used, List.Extra, List.Opacity = Point.X, Point.Y, 0, 0, Opacity
+			List.X, List.Y, List.Used, List.Extra, List.Opacity = X, Y, 0, 0, Opacity
 		end
 
 		if List.Used < ListLines then
@@ -667,7 +669,7 @@ return function(self)
 		-- the dots, farthest first
 		for Index = Total, 1, -1 do
 			local Entry = Shown[Index]
-			Kit.Dot(Entry.Point, Entry.Mark.Color, Entry.Opacity)
+			Kit.Dot(Entry.Point.X, Entry.Point.Y, Entry.Mark.Color, Entry.Opacity)
 		end
 
 		-- the names, nearest first so that the nearest heads each list

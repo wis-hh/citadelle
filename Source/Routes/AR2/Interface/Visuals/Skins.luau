@@ -183,7 +183,20 @@ return function(self)
 	end
 
 	--// Cards
+	-- every card is a painted 3D model, so a list is only built while the page can be seen (the gun you hold changes
+	-- it, menu open or not). One left over is built when the page is next looked at
+	local CardsDue, WardrobeDue = false, false
+
+	local function Shown()
+		return Base.Window.Visible and Base.Window.CurrentTab == Tab
+	end
+
 	local function Cards()
+		CardsDue = not Shown()
+		if CardsDue then
+			return
+		end
+
 		local Entry = Chosen and Skins.ByName[Chosen]
 		if not Entry then
 			Gallery:SetItems({})
@@ -303,7 +316,8 @@ return function(self)
 	end
 
 	local function Wardrobe()
-		if not Items then
+		WardrobeDue = Items ~= nil and not Shown()
+		if not Items or WardrobeDue then
 			return
 		end
 
@@ -451,8 +465,24 @@ return function(self)
 		end
 	end)
 
+	local Builder = task.spawn(function()
+		while true do
+			task.wait(0.1)
+
+			if (CardsDue or WardrobeDue) and Shown() then
+				if CardsDue then
+					Cards()
+				end
+				if WardrobeDue then
+					Wardrobe()
+				end
+			end
+		end
+	end)
+
 	Base.OnCleanup(function()
 		task.cancel(Follower)
 		task.cancel(Loader)
+		task.cancel(Builder)
 	end)
 end

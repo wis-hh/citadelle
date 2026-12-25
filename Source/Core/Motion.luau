@@ -50,6 +50,12 @@ function Motion.Record(Key: Instance, Position: Vector3, Longer: number?)
 		table.remove(Points, 1)
 	end
 
+	-- the line is fitted when the speed is asked for: every body is recorded every frame, but only targets are read
+	Track.Velocity = nil
+	Track.Time = Now
+end
+
+local function Fit(Points): Vector3
 	local Count = #Points
 	local MeanTime, MeanPosition = 0, Vector3.zero
 
@@ -69,8 +75,7 @@ function Motion.Record(Key: Instance, Position: Vector3, Longer: number?)
 		Cross += (Point.Position - MeanPosition) * Offset
 	end
 
-	Track.Velocity = if Spread > 1e-6 then Cross / Spread else Vector3.zero
-	Track.Time = Now
+	return if Spread > 1e-6 then Cross / Spread else Vector3.zero
 end
 
 -- velocity in studs per second, zero when it is not being tracked
@@ -78,6 +83,10 @@ function Motion.GetVelocity(Key: Instance): Vector3
 	local Track = Samples[Key]
 	if not Track or os.clock() - Track.Time > MaxAge then
 		return Vector3.zero
+	end
+
+	if not Track.Velocity then
+		Track.Velocity = Fit(Track.Points)
 	end
 
 	return Track.Velocity

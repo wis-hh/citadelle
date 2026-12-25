@@ -230,10 +230,12 @@ end
 
 local function animate(target, prop, goal, preset, opts)
 	local map = Tracks[target]
-	if not map then map = {}; Tracks[target] = map end
-	local entry = map[prop]
+	local entry = map and map[prop]
 	if not entry then
-		local from = encode(target[prop])
+		local now = target[prop]
+		if now == goal and not opts then return end -- already there and still: loading a config asks this of every slider
+		if not map then map = {}; Tracks[target] = map end
+		local from = encode(now)
 		local vel = {}
 		for i = 1, #from do vel[i] = 0 end
 		entry = { Target = target, Prop = prop, Kind = typeof(goal), X = from, V = vel }
@@ -450,6 +452,7 @@ local function setText(inst, text, prop)
 	prop = prop or "Text"
 	local entry = Cased[inst]
 	if not entry then entry = {}; Cased[inst] = entry end
+	if entry[prop] == text then return end -- shown already; a change of casing writes every text again itself
 	entry[prop] = text
 	inst[prop] = applyCase(text)
 end
@@ -864,7 +867,7 @@ end
 -- Callback and each listener with the same arguments, so listeners sit alongside the Callback.
 local function currentArgs(object)
 	if object.Swatch then return object.Value, object.Alpha end
-	if object.Chip then return object.Key, object.Mode end
+	if object.Chip ~= nil then return object.Key, object.Mode end
 	return object.Value
 end
 
@@ -1435,7 +1438,9 @@ function Column:Layout(animated)
 	local y = 0
 	for _, section in self.Sections do
 		section.Y = y
-		if not section.Dragging and not section.Dropping then
+		-- PlacedY: where it was last put without an animation. Every element added lays the whole column out again.
+		if not section.Dragging and not section.Dropping and section.PlacedY ~= y then
+			section.PlacedY = not animated and y or nil
 			place(section.Root, "Position", Offset(0, y), animated, "Settle")
 		end
 		y += section.TotalH + Metrics.SectionGap
@@ -1465,7 +1470,10 @@ function Section:Layout(animated)
 	for _, item in self.Items do
 		if item.Visible then
 			item.Y, any = y, true
-			place(item.Frame, "Position", Offset(0, y), animated)
+			if item.PlacedY ~= y then
+				item.PlacedY = not animated and y or nil
+				place(item.Frame, "Position", Offset(0, y), animated)
+			end
 			y += item.Height + Metrics.Gap
 		end
 	end
@@ -1477,6 +1485,7 @@ function Section:Layout(animated)
 		-- Folded: only the header is left. The card shrinks inside its own clip, then hides.
 		self.TotalH = self.HeaderH - 8
 		local card = self.Card
+		self.PlacedCard = nil
 		if animated then
 			animate(card, "Size", Dim2(1, -2, 0, 0), "Smooth", { Done = function() if self.TotalH == self.HeaderH - 8 then card.Visible = false end end })
 		else
@@ -1486,9 +1495,15 @@ function Section:Layout(animated)
 	else
 		self.TotalH = self.HeaderH + self.CardH
 		self.Card.Visible = true
-		place(self.Card, "Size", Dim2(1, -2, 0, self.CardH - 2), animated)
+		if self.PlacedCard ~= self.CardH then
+			self.PlacedCard = not animated and self.CardH or nil
+			place(self.Card, "Size", Dim2(1, -2, 0, self.CardH - 2), animated)
+		end
 	end
-	if not self.Dragging then place(self.Root, "Size", Dim2(1, 0, 0, self.TotalH), animated) end
+	if not self.Dragging and self.PlacedH ~= self.TotalH then
+		self.PlacedH = not animated and self.TotalH or nil
+		place(self.Root, "Size", Dim2(1, 0, 0, self.TotalH), animated)
+	end
 	if self.Column then self.Column:Layout(animated) end
 end
 
@@ -1564,34 +1579,46 @@ local function attachKeybind(section, item, options)
 		OnPress = options.OnPress, OnRelease = options.OnRelease, Name = options.Name,
 	}
 	addListeners(object)
-	local chip, text = makeChip(item.Frame, keyName(object.Key))
-	local button = new("TextButton", { Size = Dim2(1, 0, 1, 0), ZIndex = 2 }, chip)
-	local slot = addSlot(item, chip, 18, Metrics.ChipH, Metrics.Gap)
-	local _, FitText = fitChip(chip, text, 18, function(width)
-		slot.Width = width
-		layoutSlots(item)
-	end)
-	interactive(chip, "Element", nil, nil, button)
-	bind(text, "TextColor3", function()
-		if object.Listening then return Current.Accent end
-		return Current.InactiveText
-	end)
-	-- An Auto chip (the one every toggle gets) takes no room until it has a key or is waiting for one.
+	-- An Auto chip (the one every toggle gets) takes no room until it has a key or is waiting for one, and is not
+	-- made until then: few of the toggles ever get a key. Its place among the row's controls is kept from the start.
+	local chip, text, FitText
+	local slot = { Width = 18, Height = Metrics.ChipH, Gap = #item.Slots == 0 and 0 or Metrics.Gap, Hidden = true }
+	table.insert(item.Slots, slot)
+	object.Chip = false -- still says that this is a keybind
+	local function Build()
+		chip, text = makeChip(item.Frame, keyName(object.Key), true)
+		slot.Frame, slot.Hidden = chip, false
+		local button = new("TextButton", { Size = Dim2(1, 0, 1, 0), ZIndex = 2 }, chip)
+		FitText = select(2, fitChip(chip, text, 18, function(width)
+			slot.Width = width
+			layoutSlots(item)
+		end))
+		interactive(chip, "Element", nil, nil, button)
+		bind(text, "TextColor3", function()
+			if object.Listening then return Current.Accent end
+			return Current.InactiveText
+		end)
+		button.MouseButton1Click:Connect(function() win:_Listen(object) end)
+		button.MouseButton2Click:Connect(function() win:OpenKeybindMenu(chip, object) end)
+		object.Chip, object.Label = chip, text
+	end
 	local function Fold()
-		if not options.Auto then return end
-		local Hidden = object.Key == nil and not object.Listening
-		if (slot.Hidden == true) ~= Hidden then
+		local Hidden = options.Auto == true and object.Key == nil and not object.Listening
+		if not chip then
+			if not Hidden then Build() end
+		elseif slot.Hidden ~= Hidden then
 			slot.Hidden = Hidden
 			chip.Visible = not Hidden
-			chip.Parent = not Hidden and item.Frame or nil
 			if not Hidden then FitText() end
 			layoutSlots(item)
 		end
 	end
 	function object.Refresh()
-		setText(text, object.Listening and "..." or keyName(object.Key))
-		refresh(text)
 		Fold()
+		if chip then
+			setText(text, object.Listening and "..." or keyName(object.Key))
+			refresh(text)
+		end
 		if object.OnKeyChanged then object.OnKeyChanged() end
 	end
 	function object:Set(key, silent)
@@ -1600,9 +1627,6 @@ local function attachKeybind(section, item, options)
 		-- Keybind listeners hear about key and mode changes with (Key, Mode); the press is OnPress.
 		if not silent then changed(object, object.Key, object.Mode) end
 	end
-	button.MouseButton1Click:Connect(function() win:_Listen(object) end)
-	button.MouseButton2Click:Connect(function() win:OpenKeybindMenu(chip, object) end)
-	object.Chip, object.Label = chip, text
 	Fold()
 	table.insert(win.Binds, object)
 	return object
@@ -1810,6 +1834,9 @@ local function elementPanel(section, owner, item, name, settings)
 	end)
 	panel:Layout(false)
 	owner.Panel = panel
+	-- the panel is outside the tab's page, so the tab keeps a list of them for when it is removed
+	section.Tab.Panels = section.Tab.Panels or {}
+	table.insert(section.Tab.Panels, panel)
 	return panel
 end
 
@@ -2233,8 +2260,7 @@ function Section:Number(options)
 	plusHit.InputBegan:Connect(function(input) if isClick(input) then press(1) end end)
 
 	-- The window offers the wheel to these first, so it steps the number instead of scrolling the column.
-	win.WheelTargets = win.WheelTargets or {}
-	table.insert(win.WheelTargets, function(point, direction)
+	win:_onWheel(item, function(point, direction)
 		if not item.Visible or self.Collapsed == true or self.Tab ~= win.CurrentTab or not inside(group, point, 1) then return false end
 		stepBy(direction > 0 and 1 or -1)
 		return true
@@ -2289,6 +2315,7 @@ local function buildDropdown(win, parent, options)
 	bind(panelStroke, "Color", "Outline")
 	local list = new("ScrollingFrame", { Size = Dim2(1, 0, 1, 0), ScrollBarThickness = 0, CanvasSize = Offset(0, 0) }, panel)
 	local rows, panelH, flipped = {}, 0, false
+	local stale = false -- the options have changed since the rows were made
 	local emptyText = label(panel, { Fg = "InactiveText", Text = options.Empty or "No options", TextSize = 13, X = 9, RowH = Metrics.ListRowH, Right = 8, TextTransparency = 1 })
 	dropdown.Reveal = 0
 
@@ -2340,10 +2367,19 @@ local function buildDropdown(win, parent, options)
 		setText(value, caption())
 	end
 
+	-- The rows of a closed list wait until it is opened: most lists never are, and one that follows the players in the
+	-- server changes far more often than it is looked at.
 	local function rebuild()
 		for _, row in rows do row.Button:Destroy() end
 		rows = {}
 		local count = #dropdown.Options
+		list.CanvasSize = Offset(0, count * Metrics.ListRowH)
+		emptyText.Visible = count == 0
+		stale = not panel.Visible
+		if stale then
+			setText(value, caption())
+			return
+		end
 		for index, option in dropdown.Options do
 			local row = { Option = option, Sel = 0, Hov = 0, Hovering = false }
 			row.Button = new("TextButton", {
@@ -2379,8 +2415,6 @@ local function buildDropdown(win, parent, options)
 			end)
 			table.insert(rows, row)
 		end
-		list.CanvasSize = Offset(0, count * Metrics.ListRowH)
-		emptyText.Visible = count == 0
 		paint(false)
 	end
 
@@ -2413,6 +2447,7 @@ local function buildDropdown(win, parent, options)
 			measure()
 			follow()
 			panel.Visible = true
+			if stale then rebuild() end
 			panel.Size = Offset(width, panelH)
 			animate(dropdown, "Reveal", 1, "Fast", { Step = applyReveal })
 			local selectedIndex = not dropdown.Multi and table.find(dropdown.Options, dropdown.Value)
@@ -2455,6 +2490,11 @@ local function buildDropdown(win, parent, options)
 	end
 
 	dropdown.Input, dropdown.Panel = input, panel
+	-- the list is outside the element's row, so it is taken away with it
+	input.Destroying:Once(function()
+		forget(dropdown)
+		panel:Destroy()
+	end)
 	input.MouseButton1Click:Connect(function()
 		-- The press that closes an open list must not reopen it on release.
 		if win.DropdownClosedBy == input and os.clock() - win.DropdownClosedAt < 0.25 then return end
@@ -2955,8 +2995,7 @@ function Section:Gallery(options)
 	scroll:GetPropertyChangedSignal("CanvasPosition"):Connect(arrange)
 
 	-- while the pointer is over a grid with more rows than fit, the grid has the wheel and the page stays put
-	win.WheelTargets = win.WheelTargets or {}
-	table.insert(win.WheelTargets, function(point)
+	win:_onWheel(item, function(point)
 		if not item.Visible or self.Collapsed == true or self.Tab ~= win.CurrentTab then return false end
 		if not inside(scroll, point) or not inside(self.Column.Scroll, point) then return false end
 		return scroll.CanvasSize.Y.Offset > height
@@ -3075,15 +3114,16 @@ function Section:Segmented(options)
 		end
 		return list
 	end
-	local function edges(index)
-		local list, before = shares(), 0
+	local function edges(list, index)
+		local before = 0
 		for i = 1, index - 1 do before += list[i] end
 		return floor(before), floor(before + list[index])
 	end
 
 	local function render(animated)
+		local list = shares()
 		for index, segment in object.Segments do
-			local left, right = edges(index)
+			local left, right = edges(list, index)
 			segment.Button.Position = Offset(left, 0)
 			segment.Button.Size = Offset(right - left, barH)
 			segment.SetWidth(right - left)
@@ -3091,7 +3131,7 @@ function Section:Segmented(options)
 		end
 		local selected = table.find(object.Options, object.Value)
 		if selected then
-			local left, right = edges(selected)
+			local left, right = edges(list, selected)
 			local wasHidden = not highlight.Visible
 			highlight.Visible = true
 			place(highlight, "Position", Offset(left + 3, 3), animated and not wasHidden, "Smooth")
@@ -3265,8 +3305,7 @@ function Section:PlayerList(options)
 	-- The list scrolls itself with the wheel. The column behind it is scrolled by the window's own wheel handler, so
 	-- without this both moved at once. While the pointer is over a list that has more rows than fit, the list has the
 	-- wheel and the column stays put; a list that fits scrolls nothing, so the wheel goes to the column as usual.
-	win.WheelTargets = win.WheelTargets or {}
-	table.insert(win.WheelTargets, function(point)
+	win:_onWheel(item, function(point)
 		if not item.Visible or self.Collapsed == true or self.Tab ~= win.CurrentTab or not inside(frame, point) then return false end
 		return frame.AbsoluteCanvasSize.Y > frame.AbsoluteWindowSize.Y + 1
 	end)
@@ -3738,12 +3777,13 @@ end
 -- missing: the answer while the source element doesn't exist yet.
 local function conditionCheck(win, source, wanted, missing)
 	if type(source) == "function" then return source end
+	local options = optionList(wanted)
 	return function()
 		local object = type(source) == "string" and win.Flags[source] or source
 		if type(object) ~= "table" then return missing end -- not created yet
 		local value = object.Value
 		if wanted == nil then return valueIsOn(value) end
-		for _, option in optionList(wanted) do
+		for _, option in options do
 			if type(value) == "table" then
 				if value[option] then return true end
 			elseif value == option then
@@ -3932,7 +3972,7 @@ function Section:_beginDrag()
 
 	local function lift()
 		lifted = true
-		self.Dragging = true
+		self.Dragging, self.PlacedY, self.PlacedH = true, nil, nil
 		win:CloseFloating()
 		local absolute, size = self.Root.AbsolutePosition, self.Root.AbsoluteSize
 		local layer = toLayer(absolute)
@@ -4716,8 +4756,7 @@ function Section:EspPreview(options)
 	end)
 
 	-- the wheel over the picture zooms it instead of scrolling the page
-	win.WheelTargets = win.WheelTargets or {}
-	table.insert(win.WheelTargets, function(point, direction)
+	win:_onWheel(item, function(point, direction)
 		if not item.Visible or self.Collapsed == true or self.Tab ~= win.CurrentTab then return false end
 		if not inside(canvas, point) or not inside(self.Column.Scroll, point) then return false end
 		object:SetView(object.Yaw, object.Pitch, object.Zoom * (if direction > 0 then 1.15 else 1 / 1.15))
@@ -4775,7 +4814,7 @@ function Section:EspPreview(options)
 		end
 		return table.concat(out, ",")
 	end
-	Jobs[function(dt)
+	local function update(dt)
 		wait -= dt
 		since += dt
 		if not dirty and wait > 0 then return end
@@ -4794,10 +4833,11 @@ function Section:EspPreview(options)
 			dirty, last = false, now
 			draw()
 		end
-	end] = true
+	end
+	-- it runs before the first frame that shows the tab, so nothing is copied or drawn until then
+	Jobs[update] = true
+	item.Frame.Destroying:Once(function() Jobs[update] = nil end)
 
-	refreshRig()
-	draw()
 	register(self, object, options, item)
 	return object
 end
@@ -4851,7 +4891,7 @@ function Tab:Section(options)
 		if options.NoSave ~= true then
 			-- Configs remember whether it's folded.
 			local flag = self.Name .. "/" .. tostring(options.Name) .. "/Collapsed"
-			section.CollapseFlag = { Value = false, Set = function(_, value) section:SetCollapsed(value == true) end }
+			section.CollapseFlag = { Root = root, Value = false, Set = function(_, value) section:SetCollapsed(value == true) end }
 			win.Flags[flag] = section.CollapseFlag
 		end
 	end
@@ -4904,6 +4944,17 @@ local function ensure(self)
 	self.SidebarStart = self.SidebarStart or self.SidebarY
 	self.RootTabs = self.RootTabs or {}     -- tabs with no category
 	self.CategoryList = self.CategoryList or {}
+end
+
+-- fn(point, direction) is offered the mouse wheel before the page scrolls, for as long as the element exists.
+function Window:_onWheel(item, fn)
+	self.WheelTargets = self.WheelTargets or {}
+	local targets = self.WheelTargets
+	table.insert(targets, fn)
+	item.Frame.Destroying:Once(function()
+		local at = table.find(targets, fn)
+		if at then table.remove(targets, at) end
+	end)
 end
 
 -- Recomputes every header/tab position from scratch, in category order.
@@ -5983,7 +6034,12 @@ function Window:_buildPicker()
 	picker.Animation = buildDropdown(self, holder, {
 		Options = { "None", "Rainbow", "Pulse" }, Default = "None", MaxRows = 3,
 		Callback = function(value)
-			if picker.Target then picker.Target.Animation = value end
+			local target = picker.Target
+			if not target then return end
+			target.Animation = value
+			-- an element and its copy in Favourites go together
+			local twin = target.MirrorOf or target.Mirror
+			if twin then twin.Animation = value end
 		end,
 	})
 	picker.OnClose = function() picker.Animation:Toggle(false) end
@@ -6213,10 +6269,10 @@ function Window:_buildSearch()
 				end
 			end
 			local position = 0
-			local function consider(entry, name, path, sub, bonus)
+			local function consider(entry, name, parts, kind, bonus)
 				position += 1
 				if not name then return end
-				local total, ranges = 0, {}
+				local total, ranges, path = 0, {}, nil
 				for _, token in tokens do
 					local score, hits = matchScore(name, token, direct[token])
 					if score then
@@ -6224,12 +6280,13 @@ function Window:_buildSearch()
 						for _, range in hits do table.insert(ranges, range) end
 					else
 						-- A word can also match where the entry lives, such as its tab or section.
+						path = path or table.concat(parts, " ")
 						local pathScore = matchScore(path, token, true)
 						if not pathScore then return end
 						total += pathScore * 0.3
 					end
 				end
-				table.insert(found, { Entry = entry, Name = name, Sub = sub, Score = total + bonus, Ranges = ranges, Position = position })
+				table.insert(found, { Entry = entry, Name = name, Parts = parts, Kind = kind, Score = total + bonus, Ranges = ranges, Position = position })
 			end
 			-- Where an entry lives, from its sidebar category down: "Combat / Rage / Ragebot".
 			local function trail(...)
@@ -6245,17 +6302,17 @@ function Window:_buildSearch()
 			end
 			for _, tab in self.Tabs do
 				local parts = trail(tab.Category)
-				consider(tab, tab.Name, table.concat(parts, " "), described(parts, "Tab"), 40)
+				consider(tab, tab.Name, parts, "Tab", 40)
 			end
 			for _, section in self.Sections do
 				local parts = trail(section.Tab.Category, section.Tab.Name)
-				consider(section, section.Name, table.concat(parts, " "), described(parts, "Section"), 20)
+				consider(section, section.Name, parts, "Section", 20)
 			end
 			for _, item in self.Index do
 				-- Elements hidden by DependsOn aren't offered; there'd be nothing to scroll to.
 				if item.Visible ~= false then
 					local parts = trail(item.Section.Tab.Category, item.Section.Tab.Name, item.Section.Name, item.Group)
-					consider(item, item.Name, table.concat(parts, " "), described(parts, item.Kind), 0)
+					consider(item, item.Name, parts, item.Kind, 0)
 				end
 			end
 			table.sort(found, function(a, b)
@@ -6264,6 +6321,7 @@ function Window:_buildSearch()
 			end)
 			matched = #found
 			while #found > MAX_ROWS do table.remove(found) end
+			for _, data in found do data.Sub = described(data.Parts, data.Kind) end
 		end
 
 		local wanted = {}
@@ -6428,8 +6486,8 @@ end
 local function encodeValue(object)
 	local value = object.Value
 	if object.Swatch then
-		value = { Color = object.Value:ToHex(), Alpha = object.Alpha }
-	elseif object.Chip then
+		value = { Color = object.Value:ToHex(), Alpha = object.Alpha, Animation = if object.Animation ~= "None" then object.Animation else nil }
+	elseif object.Chip ~= nil then
 		value = { Key = object.Key and object.Key.Name or false, Mode = object.Mode }
 	elseif object.Multi then
 		local list = {}
@@ -6445,8 +6503,10 @@ end
 local function decodeInto(object, value)
 	pcall(function()
 		if object.Swatch then
+			-- a color saved with no animation stops the one it has
+			object.Animation = if value.Animation == "Rainbow" or value.Animation == "Pulse" then value.Animation else "None"
 			object:Set(Color3.fromHex(value.Color), value.Alpha)
-		elseif object.Chip then
+		elseif object.Chip ~= nil then
 			-- a config cannot leave the menu without a key to open it
 			if object.KeepsKey and not (value.Key and not string.find(value.Key, "MouseButton", 1, true)) then return end
 			object.Mode = value.Mode or object.Mode
@@ -6664,15 +6724,16 @@ local function copyValue(value)
 end
 
 local function snapshotOf(object)
-	if object.Swatch then return { Value = object.Value, Alpha = object.Alpha } end
-	if object.Chip then return { Key = object.Key, Mode = object.Mode } end
+	if object.Swatch then return { Value = object.Value, Alpha = object.Alpha, Animation = object.Animation } end
+	if object.Chip ~= nil then return { Key = object.Key, Mode = object.Mode } end
 	return { Value = copyValue(object.Value) }
 end
 
 local function restoreFrom(object, snapshot, silent)
 	if object.Swatch then
+		object.Animation = snapshot.Animation
 		object:Set(snapshot.Value, snapshot.Alpha, silent)
-	elseif object.Chip then
+	elseif object.Chip ~= nil then
 		object.Mode = snapshot.Mode
 		object:Set(snapshot.Key)
 	else
@@ -6685,7 +6746,7 @@ end
 local function encodeDefault(object)
 	local snapshot = object.ResetTo
 	if object.Swatch then return { Color = snapshot.Value:ToHex(), Alpha = snapshot.Alpha } end
-	if object.Chip then return { Key = snapshot.Key and snapshot.Key.Name or false, Mode = snapshot.Mode } end
+	if object.Chip ~= nil then return { Key = snapshot.Key and snapshot.Key.Name or false, Mode = snapshot.Mode } end
 	if object.Multi then
 		local list = {}
 		for option, enabled in snapshot.Value do
@@ -6746,9 +6807,10 @@ end
 -- how a value is written in the code: colors and keys as one string
 local function packValue(object, value)
 	if object.Swatch then
+		if value.Animation then return `{value.Color}:{value.Alpha or 0}:{value.Animation}` end
 		return if (value.Alpha or 0) == 0 then value.Color else `{value.Color}:{value.Alpha}`
 	end
-	if object.Chip then
+	if object.Chip ~= nil then
 		return `{value.Key or ""}:{value.Mode or ""}`
 	end
 	if type(value) == "number" then
@@ -6759,10 +6821,10 @@ end
 
 local function unpackValue(object, value)
 	if object.Swatch then
-		local color, alpha = string.match(value, "^(%x+):?(.*)$")
-		return { Color = color, Alpha = tonumber(alpha) or 0 }
+		local color, alpha, animation = string.match(value, "^(%x+):?([^:]*):?(.*)$")
+		return { Color = color, Alpha = tonumber(alpha) or 0, Animation = animation }
 	end
-	if object.Chip then
+	if object.Chip ~= nil then
 		local key, mode = string.match(value, "^([^:]*):(.*)$")
 		return { Key = key ~= "" and key or false, Mode = mode ~= "" and mode or nil }
 	end
@@ -6790,7 +6852,7 @@ function Window:ExportConfig(name)
 			local drop = self.ThemeDropdown
 			local theme = Themes[drop and data[drop.Flag] or self.ThemeName]
 			local given = theme and theme[object.ThemeKey]
-			if given and (value.Alpha or 0) == 0 and value.Color == given:ToHex() then continue end
+			if given and (value.Alpha or 0) == 0 and not value.Animation and value.Color == given:ToHex() then continue end
 		elseif object.ResetTo then
 			if sameValue(value, encodeDefault(object)) then continue end
 		elseif type(value) == "table" and next(value) == nil then
@@ -6903,6 +6965,9 @@ function Window:ImportConfig(name, text)
 			local theme = values[drop.Flag] or drop.ResetTo.Value
 			self:ApplyTheme(theme, true)
 			drop:Set(theme, true)
+			for _, object in self.Flags do
+				if object.ThemeKey then object.Animation = "None" end
+			end
 		end
 
 		for flag, object in self.Flags do
@@ -7033,7 +7098,7 @@ function Window:_mirror(object)
 	group.Count += 1
 	mirror.MirrorOf = object
 	function mirror:Reset() object:Reset() end
-	if mirror.Chip then mirror.OnKeyChanged = pull end
+	if mirror.Chip ~= nil then mirror.OnKeyChanged = pull end
 
 	local previous = { Set = rawget(object, "Set"), Callback = object.Callback, OnKeyChanged = object.OnKeyChanged, SetOptions = rawget(object, "SetOptions") }
 	object.Set = function(self, ...)
@@ -7045,7 +7110,7 @@ function Window:_mirror(object)
 		push()
 		if previous.Callback then previous.Callback(...) end
 	end
-	if object.Chip then
+	if object.Chip ~= nil then
 		object.OnKeyChanged = function()
 			if previous.OnKeyChanged then previous.OnKeyChanged() end
 			push()
@@ -7084,6 +7149,9 @@ function Window:_unmirror(flag)
 	for _, job in record.Jobs do
 		local at = table.find(self.ResizeJobs, job)
 		if at then table.remove(self.ResizeJobs, at) end
+	end
+	for index = #(self.Lockers or {}), 1, -1 do
+		if self.Lockers[index].Item == item then table.remove(self.Lockers, index) end
 	end
 	group.Section:_removeItem(item)
 	group.Count -= 1
@@ -7508,15 +7576,20 @@ function Window:ReloadPlugins()
 	for _, plugin in self.Plugins do self:_pluginStatus(plugin) end
 end
 
--- True when an element (or a section, column or entry) lives inside the tab's page.
+-- True when an element (or a section, column or entry) lives inside the tab's page or a settings panel of the tab.
 function Window:_ownedByTab(value, tab)
 	if type(value) ~= "table" then return false end
 	local page = tab.Page
 	for _, key in { "Frame", "Swatch", "Chip", "Root", "Scroll" } do
 		local inst = rawget(value, key)
-		if typeof(inst) == "Instance" and inst:IsDescendantOf(page) then return true end
+		if typeof(inst) == "Instance" then
+			if inst:IsDescendantOf(page) then return true end
+			for _, panel in tab.Panels or {} do
+				if inst:IsDescendantOf(panel.Frame) then return true end
+			end
+		end
 	end
-	-- a keybind with no key has its chip out of the tree, so its row is what says where it belongs
+	-- a keybind with no key may have no chip, so its row is what says where it belongs
 	local item = rawget(value, "Item") or rawget(value, "Owner")
 	return type(item) == "table" and item ~= value and self:_ownedByTab(item, tab)
 end
@@ -7601,6 +7674,12 @@ function Window:_removeTab(tab)
 	end
 	tab.Button:Destroy()
 	tab.Page:Destroy()
+	for _, panel in tab.Panels or {} do
+		-- a fade still running would put the content back into a frame that is gone
+		forget(panel)
+		forget(panel.Fader.Group)
+		panel.Frame:Destroy()
+	end
 	self:Relayout()
 end
 
@@ -7885,6 +7964,7 @@ function Window:Feed(options)
 	end
 
 	local entries, dirty = {}, true
+	local up = false -- whether the panel is on the screen
 	local feed = { Holder = holder }
 
 	function feed:Add(entry)
@@ -7905,7 +7985,10 @@ function Window:Feed(options)
 		local on = options.Shown == nil or options.Shown() == true
 		if not on then
 			if #entries > 0 then feed:Clear() end
-			holder.Visible = false
+			if up then
+				up = false
+				holder.Visible = false
+			end
 			return
 		end
 
@@ -7916,7 +7999,10 @@ function Window:Feed(options)
 
 		-- nothing to read and no menu to drag it by: no empty box on the screen
 		local shown = win.Visible or #entries > 0
-		holder.Visible = shown
+		if shown ~= up then
+			up = shown
+			holder.Visible = shown
+		end
 		if not shown then return end
 
 		if dirty then
@@ -7982,13 +8068,13 @@ function Window:Card(options)
 	local rows = {}
 	for index = 1, count do
 		local frame = new("Frame", { Size = Dim2(1, 0, 0, rowH), Visible = false }, panel)
-		local row = { Frame = frame }
+		local row = { Frame = frame, Shown = false }
 		row.Label = label(frame, {
-			Fg = valueW and "Text" or "InactiveText", Text = "", TextSize = 12, X = 10, RowH = rowH,
+			Fg = function() return if row.Heading then Current.Accent elseif valueW then Current.Text else Current.InactiveText end, Text = "", TextSize = 12, X = 10, RowH = rowH,
 			W = not valueW and labelW or nil, Right = valueW and valueW + 14 or nil, Truncate = Enum.TextTruncate.AtEnd,
 		})
 		row.Value = new("TextLabel", {
-			Text = "", TextSize = 12, TextTruncate = Enum.TextTruncate.AtEnd,
+			Fg = function() return row.Color or Current.Text end, Text = "", TextSize = 12, TextTruncate = Enum.TextTruncate.AtEnd,
 			Position = valueW and Offset(width - valueW - 10, capOffset(rowH, 12)) or Offset(14 + labelW, capOffset(rowH, 12)),
 			Size = valueW and Offset(valueW, rowH) or Offset(width - labelW - 24, rowH),
 			TextXAlignment = valueW and Enum.TextXAlignment.Right or Enum.TextXAlignment.Left,
@@ -7997,6 +8083,8 @@ function Window:Card(options)
 	end
 
 	local data, dirty = nil, true
+	local up, faceOf = false, nil -- whether the card is on the screen, and whose picture it has
+	bind(tag, "TextColor3", function() return data and data.TagColor or Current.Accent end)
 	local card = { Holder = holder }
 
 	function card:Set(value)
@@ -8007,10 +8095,13 @@ function Window:Card(options)
 	Jobs[function()
 		local on = options.Shown == nil or options.Shown() == true
 		local shown = on and (win.Visible or data ~= nil)
-		holder.Visible = shown
+		if shown ~= up then
+			up = shown
+			holder.Visible = shown
+		end
 		if not shown then return end
 
-		-- colours are written as they are now, so that a change of theme reaches them
+		-- some cards are set ten times a second with the same rows, so only what differs is written
 		if dirty then
 			dirty = false
 			local y = headH + 1
@@ -8021,7 +8112,8 @@ function Window:Card(options)
 				setText(sub, data.Sub or "")
 				setText(tag, data.Tag or "")
 				picture.Visible = data.UserId ~= nil
-				if data.UserId then
+				if data.UserId and data.UserId ~= faceOf then
+					faceOf = data.UserId
 					picture.Image = ("rbxthumb://type=AvatarHeadShot&id=%d&w=48&h=48"):format(data.UserId)
 				end
 				name.Position = Offset(data.UserId and 48 or 10, name.Position.Y.Offset)
@@ -8032,33 +8124,30 @@ function Window:Card(options)
 			local listed = data and data.Rows or {}
 			for index, row in rows do
 				local entry = listed[index]
-				row.Frame.Visible = entry ~= nil
+				if row.Shown ~= (entry ~= nil) then
+					row.Shown = entry ~= nil
+					row.Frame.Visible = row.Shown
+				end
 				if entry then
 					-- room above a heading that follows other rows
 					if entry[2] == nil and index > 1 then y += 7 end
-					row.Frame.Position = Offset(0, y)
+					if row.Y ~= y then
+						row.Y = y
+						row.Frame.Position = Offset(0, y)
+					end
 					setText(row.Label, entry[1])
 					setText(row.Value, entry[2] or "")
+					row.Heading, row.Color = entry[2] == nil, entry[3]
+					refresh(row.Label, false)
+					refresh(row.Value, false)
 					y += rowH
 				end
 			end
 			empty.Visible = data == nil
 			if data == nil then y += rowH end
 			holder.Size = Offset(width, y + 5)
+			refresh(tag, false)
 		end
-
-		local listed = data and data.Rows or {}
-		for index, row in rows do
-			local entry = listed[index]
-			if entry then
-				local color = entry[3] or Current.Text
-				if row.Value.TextColor3 ~= color then row.Value.TextColor3 = color end
-				local title = if entry[2] == nil then Current.Accent elseif valueW then Current.Text else Current.InactiveText
-				if row.Label.TextColor3 ~= title then row.Label.TextColor3 = title end
-			end
-		end
-		local color = data and data.TagColor or Current.Accent
-		if tag.TextColor3 ~= color then tag.TextColor3 = color end
 	end] = true
 
 	self.Cards = self.Cards or {}
@@ -8095,6 +8184,8 @@ function Window:_placeOverlays()
 	if self.NotifyStack and #self.NotifyStack > 0 then self:_stackNotifications() end
 end
 
+local LastWindow
+
 function Window:Destroy()
 	DragDepth = 0
 	for _, plugin in self.Plugins or {} do
@@ -8117,6 +8208,10 @@ function Window:Destroy()
 	if Focus == self then Focus = nil end
 	if ScreenRef == self.Screen then ScreenRef = nil end
 	self.Screen:Destroy()
+	-- held on to, the closed window would stay in memory until the next one is made
+	if LastWindow == self then LastWindow = nil end
+	local globalEnv = typeof(getgenv) == "function" and getgenv() or nil
+	if globalEnv and globalEnv.__BlossomWindow == self then globalEnv.__BlossomWindow = nil end
 end
 
 local Blossom = { Themes = Themes, ThemeOrder = ThemeOrder, Metrics = Metrics, Fonts = Fonts }
@@ -8181,8 +8276,6 @@ end
 function Blossom.IsDragging()
 	return DragDepth > 0
 end
-
-local LastWindow
 
 function Blossom.new(options)
 	options = options or {}
@@ -8491,6 +8584,7 @@ function Blossom.new(options)
 		if colorClock >= 1 / 30 then
 			colorClock = 0
 			for _, color in win.Colors do
+				if color.MirrorOf then continue end -- a copy in Favourites follows its element
 				if color.Animation == "Rainbow" then
 					local _, s, v = color.Value:ToHSV()
 					color:Set(Color3.fromHSV((clock * 0.25) % 1, math.max(s, 0.5), math.max(v, 0.6)))

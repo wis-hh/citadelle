@@ -177,7 +177,8 @@ for _, Bin in Bins do
 
 	if Fs.isDir(Path) then
 		for _, File in Fs.readDir(Path) do
-			local Name = File:match("^(.+)%.luau?$")
+			-- .luau is not taken: the files are read back as .lua below
+			local Name = File:match("^(.+)%.lua$")
 			if Name and Fs.isFile(`{Path}/{File}`) then
 				table.insert(Names, Name)
 			end
@@ -217,6 +218,11 @@ for _, Bin in Bins do
 	Write(`\t{Bin}: Game{Bin}\n`)
 end
 Write("\t[string]: any\nend\n")
+
+-- a wrong folder reads as a game with nothing in it, which would replace good definitions with empty ones
+if ModuleCount == 0 then
+	error(`No game modules found in {ClientFolder}, {OutputFile} was left as it is`, 0)
+end
 
 Fs.writeFile(OutputFile, table.concat(Out))
 print(`Wrote {OutputFile}: {ModuleCount} modules, {MemberCount} functions`)

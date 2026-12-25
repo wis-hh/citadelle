@@ -18,6 +18,10 @@ local Green = Color3.fromRGB(60, 255, 60)
 local FadeStart = 0.35 -- share of the range past which things fade
 local FadeFloor = 0.45 -- opacity left at the far end of the range
 local FillOpacity = 0.2 -- of the box color
+local White = Color3.new(1, 1, 1)
+
+-- the two squares of Kit.Dot
+local DotEdge, DotInside = Vector2.new(6, 6), Vector2.new(4, 4)
 
 local FontSizes = { Small = 13, Medium = 15, Large = 18 }
 local FontNames = { UI = "UI", System = "System", Plex = "Plex", Mono = "Monospace" }
@@ -114,15 +118,6 @@ return function(States, OnCleanup, Layer)
 		end
 	end
 
-	-- the flags column: small text down the right side of a box, { { Text, Color }, ... }, from Y at the top
-	function Kit.Flags(Lines, X, Y, Opacity)
-		local Size = math.max(Kit.TextSize - 3, 11)
-
-		for Index, Line in Lines do
-			Kit.Text(Line[1], Vector2.new(X, Y + (Index - 1) * (Size - 1)), Line[2], Opacity, Size, true)
-		end
-	end
-
 	-- A stack of text, { { Text, Color }, ... }, the first Used of them (all of them when Used is left out). Y is the
 	-- bottom of the stack when Above is true, its top when it is not.
 	function Kit.Stack(Lines, X, Y, Opacity, Above, Used)
@@ -136,16 +131,17 @@ return function(States, OnCleanup, Layer)
 	end
 
 	--// Boxes
-	-- the direction each corner's two lines run in, made once
-	local CornerAcross = { Vector2.new(1, 0), Vector2.new(-1, 0), Vector2.new(1, 0), Vector2.new(-1, 0) }
-	local CornerDown = { Vector2.new(0, 1), Vector2.new(0, 1), Vector2.new(0, -1), Vector2.new(0, -1) }
-
 	-- Style is "Full" or "Corners", Fill washes the inside with the box color
 	function Kit.Box(Left, Top, Right, Bottom, Color, Opacity, Style, Fill)
 		local Width, Height = Right - Left, Bottom - Top
+		local Position, Size
+
+		if Fill or Style ~= "Corners" then
+			Position, Size = Vector2.new(Left, Top), Vector2.new(Width, Height)
+		end
 
 		if Fill then
-			Push("FilledRectangle", Vector2.new(Left, Top), Vector2.new(Width, Height), Color, Opacity * FillOpacity, 0)
+			Push("FilledRectangle", Position, Size, Color, Opacity * FillOpacity, 0)
 		end
 
 		if Style == "Corners" then
@@ -153,20 +149,26 @@ return function(States, OnCleanup, Layer)
 
 			-- the black edges first, so that the colored lines are drawn over them
 			for Index = 1, 4 do
-				local Point = Vector2.new(if Index % 2 == 0 then Right else Left, if Index > 2 then Bottom else Top)
-				local Across, Down = CornerAcross[Index], CornerDown[Index]
-				Push("Line", Point - Across, Point + Across * (Length + 1), Black, Opacity, 3)
-				Push("Line", Point - Down, Point + Down * (Length + 1), Black, Opacity, 3)
+				local X, Across = Left, 1
+				local Y, Down = Top, 1
+				if Index % 2 == 0 then X, Across = Right, -1 end
+				if Index > 2 then Y, Down = Bottom, -1 end
+
+				Push("Line", Vector2.new(X - Across, Y), Vector2.new(X + Across * (Length + 1), Y), Black, Opacity, 3)
+				Push("Line", Vector2.new(X, Y - Down), Vector2.new(X, Y + Down * (Length + 1)), Black, Opacity, 3)
 			end
 
 			for Index = 1, 4 do
-				local Point = Vector2.new(if Index % 2 == 0 then Right else Left, if Index > 2 then Bottom else Top)
-				local Across, Down = CornerAcross[Index], CornerDown[Index]
-				Push("Line", Point, Point + Across * Length, Color, Opacity, 1)
-				Push("Line", Point, Point + Down * Length, Color, Opacity, 1)
+				local X, Across = Left, Length
+				local Y, Down = Top, Length
+				if Index % 2 == 0 then X, Across = Right, -Length end
+				if Index > 2 then Y, Down = Bottom, -Length end
+
+				local Point = Vector2.new(X, Y)
+				Push("Line", Point, Vector2.new(X + Across, Y), Color, Opacity, 1)
+				Push("Line", Point, Vector2.new(X, Y + Down), Color, Opacity, 1)
 			end
 		else
-			local Position, Size = Vector2.new(Left, Top), Vector2.new(Width, Height)
 			Push("Rectangle", Position, Size, Black, Opacity, 0, 3)
 			Push("Rectangle", Position, Size, Color, Opacity, 0, 1)
 		end
@@ -209,9 +211,9 @@ return function(States, OnCleanup, Layer)
 	function Kit.Health(Left, Top, Right, Bottom, Fraction, Opacity, Side)
 		local Color = if Fraction > 0.5 then Yellow:Lerp(Green, Fraction * 2 - 1) else Red:Lerp(Yellow, Fraction * 2)
 		local Hurt = Fraction < 0.995
-		local Text = tostring(math.floor(Fraction * 100 + 0.5))
+		local Text = if Hurt then tostring(math.floor(Fraction * 100 + 0.5)) else ""
 		local Size = math.max(Kit.TextSize - 2, 11)
-		local TextAt
+		local TextX, TextY
 
 		if Side == "Top" or Side == "Bottom" then
 			local Width = Right - Left
@@ -219,7 +221,7 @@ return function(States, OnCleanup, Layer)
 
 			Push("FilledRectangle", Vector2.new(Left - 1, Y), Vector2.new(Width + 2, 4), Black, Opacity, 0)
 			Push("FilledRectangle", Vector2.new(Left, Y + 1), Vector2.new(math.floor(Width * Fraction + 0.5), 2), Color, Opacity, 0)
-			TextAt = Vector2.new(Right + 3 + #Text * Size * 0.25, Y + 2 - Size / 2)
+			TextX, TextY = Right + 3 + #Text * Size * 0.25, Y + 2 - Size / 2
 		else
 			local Height = Bottom - Top
 			local Fill = math.floor(Height * Fraction + 0.5)
@@ -227,11 +229,12 @@ return function(States, OnCleanup, Layer)
 
 			Push("FilledRectangle", Vector2.new(X, Top - 1), Vector2.new(4, Height + 2), Black, Opacity, 0)
 			Push("FilledRectangle", Vector2.new(X + 1, Bottom - Fill), Vector2.new(2, Fill), Color, Opacity, 0)
-			TextAt = Vector2.new(if Side == "Right" then X + 6 + #Text * Size * 0.25 else X - 2 - #Text * Size * 0.25, Bottom - Fill - Size / 2)
+			TextX = if Side == "Right" then X + 6 + #Text * Size * 0.25 else X - 2 - #Text * Size * 0.25
+			TextY = Bottom - Fill - Size / 2
 		end
 
 		if Hurt then
-			Kit.Text(Text, TextAt, Color3.new(1, 1, 1), Opacity, Size)
+			Kit.Text(Text, Vector2.new(TextX, TextY), White, Opacity, Size)
 		end
 
 		if Side == "Top" or Side == "Bottom" then
@@ -242,9 +245,9 @@ return function(States, OnCleanup, Layer)
 
 	--// Markers
 	-- the small square that marks a spot in the world
-	function Kit.Dot(Point, Color, Opacity)
-		Push("FilledRectangle", Point - Vector2.new(3, 3), Vector2.new(6, 6), Black, Opacity, 0)
-		Push("FilledRectangle", Point - Vector2.new(2, 2), Vector2.new(4, 4), Color, Opacity, 0)
+	function Kit.Dot(X, Y, Color, Opacity)
+		Push("FilledRectangle", Vector2.new(X - 3, Y - 3), DotEdge, Black, Opacity, 0)
+		Push("FilledRectangle", Vector2.new(X - 2, Y - 2), DotInside, Color, Opacity, 0)
 	end
 
 	-- a triangle at Center pointing along Direction, for someone off screen

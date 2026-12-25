@@ -26,6 +26,7 @@ local Luau = require("@lune/luau")
 local Config = Serde.decode("json", Fs.readFile(Process.args[1]))
 local BuildConfigs = Config.buildConfigs
 local Mode = Process.args[2]
+local ExitCode = 0 -- 1 once anything failed, so whatever ran this can tell
 
 --// Constants
 local ReleaseBody = (Process.env.TEMP or Process.env.TMP) .. "/RELEASE_BODY.md"
@@ -46,6 +47,33 @@ local function FormatDate()
 	local Zone = os.date("*t").isdst and "CDT" or "CST"
 	local Day = tonumber(Now:formatLocalTime("%d"))
 	return `{Now:formatLocalTime("%B")} {Day}, {Now:formatLocalTime("%Y")} at {Now:formatLocalTime("%I:%M %p")} {Zone}`
+end
+
+-- A PNG as the inside of a Luau string: letters and signs as they are, the rest as the shortest escape. Every number is
+-- written in full only where a digit follows, which would otherwise be read as part of it.
+local function EscapeBytes(Bytes)
+	local Pieces = table.create(#Bytes)
+
+	for Index = 1, #Bytes do
+		local Byte, Next = string.byte(Bytes, Index, Index + 1)
+
+		if Byte >= 32 and Byte <= 126 and Byte ~= 34 and Byte ~= 92 then
+			Pieces[Index] = string.char(Byte)
+		elseif Next and Next >= 48 and Next <= 57 then
+			Pieces[Index] = string.format("\\%03d", Byte)
+		else
+			Pieces[Index] = "\\" .. Byte
+		end
+	end
+
+	return table.concat(Pieces)
+end
+
+-- The update check compares versions number by number (Source/Core/Updates.luau) and passes over a release it cannot
+-- read, so one published under any other name would never be offered to anybody
+local function IsVersion(Version)
+	local Rest = type(Version) == "string" and Version:match("^v%d+%.%d+%.%d+(.*)$")
+	return Rest == "" or (Rest and Rest:match("^%-%a+%.%d+$")) ~= nil
 end
 
 local function FindConfig(Name)
@@ -90,7 +118,7 @@ local function ListModules(Root, Kind)
 			local Name = File:match("^(.+)%.luau$")
 			-- empty files are skipped, they return nothing to call
 			if Name and Fs.readFile(`{Base}/{Category}/{File}`):match("%S") then
-				table.insert(Lines, `\t\t\{ Category = "{Category}", Load = require("./{Kind}/{Category}/{Name}") },\n`)
+				table.insert(Lines, `\t\t\{ Category = "{Category}", Name = "{Name}", Load = require("./{Kind}/{Category}/{Name}") },\n`)
 			end
 		end
 	end
@@ -140,10 +168,7 @@ local function GenerateIcons()
 	for _, File in Fs.readDir("Source/Icons") do
 		local Name = File:match("^(.+)%.png$")
 		if Name then
-			local Bytes = Fs.readFile(`Source/Icons/{File}`):gsub(".", function(Char)
-				return string.format("\\%03d", Char:byte())
-			end)
-			table.insert(Entries, `["{Name}"] = "{Bytes}"`)
+			table.insert(Entries, `["{Name}"] = "{EscapeBytes(Fs.readFile(`Source/Icons/{File}`))}"`)
 		end
 	end
 
@@ -153,21 +178,28 @@ end
 
 --// Build
 local function Build(Options, Version)
+	-- darklua's own output is only half a script (no header, no icons), so it goes to a file beside the real one: a build
+	-- that fails leaves the last good output as it was
+	local BundlePath = Options.output:gsub("%.luau$", "") .. ".bundle.luau"
 	local SrcResult = Process.exec("darklua", {
 		"process",
 		Options.input,
-		Options.output,
+		BundlePath,
 		"-c",
 		Options.darkluaConfig,
 	})
 
-	if not SrcResult.ok then
+	local Bundled = Fs.isFile(BundlePath) and Fs.readFile(BundlePath) or nil
+	if Bundled then
+		Fs.removeFile(BundlePath)
+	end
+
+	if not SrcResult.ok or not Bundled then
 		print(`[{Options.name}] darklua failed:`)
 		print(SrcResult.stderr)
 		return false
 	end
 
-	local Bundled = Fs.readFile(Options.output)
 	local Frame = Fs.readFile(Options.frame)
 
 	local Markers = {
@@ -241,6 +273,7 @@ local function Deploy(Options, Version, NotesFile)
 		Token = GhCfg.apiKey
 	end
 	if not Token or Token == "" then
+		ExitCode = 1
 		warn("No GitHub token found. Set the GITHUB_TOKEN environment variable or deployment.github.apiKey.")
 		return
 	end
@@ -317,13 +350,17 @@ local function Deploy(Options, Version, NotesFile)
 			if UploadResponse.ok then
 				print("Asset uploaded: " .. AssetName)
 			else
+				ExitCode = 1
 				print("Asset upload failed: " .. UploadResponse.statusMessage)
 				print(UploadResponse.body)
+				print(`{Version} is published without its script: attach {Options.output} to it by hand, or delete the release.`)
 			end
 		else
+			ExitCode = 1
 			print("Could not upload asset: release id or file missing")
 		end
 	else
+		ExitCode = 1
 		print("Deployment failed: " .. Response.statusMessage)
 		print(Response.body)
 		if Response.body:find("Bad credentials") then
@@ -337,8 +374,6 @@ local function Deploy(Options, Version, NotesFile)
 end
 
 --// Run
-local ExitCode = 0
-
 -- Modules.luau is written right before the bundling and not when the script starts: the prompts below can sit open for
 -- minutes, and any other build that finishes meanwhile removes the file (CleanupModules), which left a deploy with
 -- nothing to bundle.
@@ -395,10 +430,14 @@ local function Main()
 		local Options = FindConfig(Deployable[Selected])
 		local Version = Process.args[4] or Io.prompt("text", "Release version (vMAJOR.MINOR.PATCH)")
 
+		assert(IsVersion(Version), `"{Version}" is not a version: write it as v1.2.3 or v1.2.3-beta.4`)
+
 		GenerateModules()
 
 		if Build(Options, Version) then
 			Deploy(Options, Version, Process.args[5])
+		else
+			ExitCode = 1
 		end
 	else
 		local Names = {}
@@ -418,7 +457,9 @@ local function Main()
 		local Version = Options.promptVersion and Io.prompt("text", "Build version (vMAJOR.MINOR.PATCH)") or DefaultVersion
 
 		GenerateModules()
-		Build(Options, Version)
+		if not Build(Options, Version) then
+			ExitCode = 1
+		end
 	end
 end
 

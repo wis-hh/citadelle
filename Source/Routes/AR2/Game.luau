@@ -317,24 +317,34 @@ Game.HitParts = HitParts
 -- one is its own rule.
 -- Walls is how many solid parts the shot may go through (Wallbang); the second result is how many it did. Terrain is
 -- never gone through.
-local ClearParams = nil -- made once: a search casts thousands of rays
+-- Two sets of parameters, made once: a search casts thousands of rays, and handing over a filter costs too. The first
+-- ray of each check always skips the same folders, so its filter is only set again when one of them changes. The second
+-- set is for the rays that carry on past something.
+local FirstParams, PastParams = nil, nil
+local Skipped = {} -- the folders FirstParams was last given
 local function Clear(From: Vector3, To: Vector3, Walls: number?): (boolean, number)
 	local Left = Walls or 0
 	local Used = 0
-	local Ignore = {
-		workspace:FindFirstChild("Characters"),
-		workspace:FindFirstChild("Zombies"),
-		workspace:FindFirstChild("Effects"),
-	}
-	if not ClearParams then
-		ClearParams = RaycastParams.new()
-		ClearParams.FilterType = Enum.RaycastFilterType.Exclude
+
+	local Characters = workspace:FindFirstChild("Characters")
+	local Zombies = workspace:FindFirstChild("Zombies")
+	local Effects = workspace:FindFirstChild("Effects")
+
+	if not FirstParams then
+		FirstParams, PastParams = RaycastParams.new(), RaycastParams.new()
+		FirstParams.FilterType = Enum.RaycastFilterType.Exclude
+		PastParams.FilterType = Enum.RaycastFilterType.Exclude
 	end
-	local Params = ClearParams
+	if Characters ~= Skipped.Characters or Zombies ~= Skipped.Zombies or Effects ~= Skipped.Effects then
+		Skipped.Characters, Skipped.Zombies, Skipped.Effects = Characters, Zombies, Effects
+		FirstParams.FilterDescendantsInstances = { Characters, Zombies, Effects }
+	end
+
+	local Params = FirstParams
+	local Ignore = nil
 
 	-- glass, leaves and the other things bullets go through do not count
 	for _ = 1, 32 + Left do
-		Params.FilterDescendantsInstances = Ignore
 		local Hit = workspace:Raycast(From, To - From, Params)
 
 		if not Hit then
@@ -348,7 +358,11 @@ local function Clear(From: Vector3, To: Vector3, Walls: number?): (boolean, numb
 			end
 			Used += 1
 		end
+
+		Ignore = Ignore or { Characters, Zombies, Effects }
 		table.insert(Ignore, Hit.Instance)
+		PastParams.FilterDescendantsInstances = Ignore
+		Params = PastParams
 	end
 
 	return false, Used

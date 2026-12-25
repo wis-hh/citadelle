@@ -18,6 +18,7 @@ for _, Route in Routes do
 	if Route.UniverseId and Route.UniverseId == game.GameId then
 		-- the update check runs while the game is still starting, so it costs no waiting
 		local Update = nil
+		local Asked = os.clock()
 		task.spawn(function()
 			Update = Updates.Check()
 		end)
@@ -25,8 +26,8 @@ for _, Route in Routes do
 		-- nothing loads until the character is in the world for the first time, past the game's menus
 		Warning.WaitForCharacter()
 
-		local Waited = os.clock()
-		while not Update and os.clock() - Waited < 8 do
+		-- counted from when it was asked: most of the time the character took longer than this already
+		while not Update and os.clock() - Asked < 8 do
 			task.wait(0.1)
 		end
 
