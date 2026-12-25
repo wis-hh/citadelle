@@ -385,17 +385,19 @@ local function Arrives(Origin: Vector3, Goal: Vector3, Lead: ((number) -> Vector
 
 	-- a few straight pieces follow the curve closely
 	local Steps = math.clamp(math.ceil((Goal - Origin).Magnitude / 60), 1, 6)
-	local From = Origin
 	local Left = Walls or 0
 
-	for Step = 1, Steps do
+	-- the far end first, where cover usually is, then yours: a blocked path is turned down in a ray or two. The answer is
+	-- the same in any order
+	for Index = 1, Steps do
+		local Step = if Index == 1 then Steps elseif Index == 2 then 1 else Index - 1
+		local From = if Step == 1 then Origin else Ballistics.Position(Origin, Direction, Speed, Gravity, Time * (Step - 1) / Steps)
 		local To = Ballistics.Position(Origin, Direction, Speed, Gravity, Time * Step / Steps)
 		local Open, Used = Clear(From, To, Left)
 		if not Open then
 			return false
 		end
 		Left -= Used
-		From = To
 	end
 
 	return true
@@ -448,7 +450,7 @@ function Game.PartsOf(Character: Model, Part: BasePart, Names: { string }?): { B
 end
 
 -- Where a shot at Parts (the wanted one first) should start from, the point it should be aimed at and the part that point
--- is on; nil when nothing gets there. Origin is where the shot would start, Head is where your head is, Speed is the
+-- is on, then the walls that search was allowed; nil when nothing gets there. Origin is where the shot would start, Head is where your head is, Speed is the
 -- gun's muzzle velocity in studs a second and Walls how many solid parts the shot may go through.
 function Game.Manipulate(
 	Origin: Vector3,
@@ -458,7 +460,7 @@ function Game.Manipulate(
 	Speed: number,
 	Walls: number?,
 	Quick: boolean? -- for choosing a target: the middles only from shifted places, which costs a fraction of the rays
-): (Vector3?, Vector3?, BasePart?)
+): (Vector3?, Vector3?, BasePart?, number?)
 	local Wanted = Parts[1]
 	local Around = Edges(Wanted, Head)
 
@@ -536,13 +538,71 @@ function Game.Manipulate(
 	end
 
 	local From, Goal, Part = Search(0, not Quick)
+	local Through = 0
 
 	-- with Wallbang, a start that leaves few enough walls in the way is a chance too
 	if not From and Walls and Walls > 0 then
 		From, Goal, Part = Search(Walls, false)
+		Through = Walls
 	end
 
-	return From, Goal, Part
+	return From, Goal, Part, Through
+end
+
+-- Manipulate for a shot being fired. A search is thousands of rays when the cover is good and an automatic gun asks many
+-- times a second, so the way last found to a part is tried first: seeing that it still holds is a handful of rays.
+local Ways, WayCount = {}, 0 -- wanted part = { At, Through, Shift (from your head, nil: where the shot starts), On, Offset }
+local WayFor = 1 -- seconds before the ways nearer to you are looked at again
+
+function Game.ManipulateShot(
+	Origin: Vector3,
+	Head: Vector3,
+	Parts: { BasePart },
+	Lead: ((number) -> Vector3)?,
+	Speed: number,
+	Walls: number?
+): (Vector3?, Vector3?, BasePart?)
+	local Wanted = Parts[1]
+	local Now = os.clock()
+	local Way = Ways[Wanted]
+
+	if Way and Now - Way.At < WayFor and table.find(Parts, Way.On) then
+		-- one through walls gives way to a plain shot as soon as there is one
+		if Way.Through > 0 and Arrives(Origin, Wanted.Position, Lead, Speed, 0) then
+			return Origin, Wanted.Position, Wanted
+		end
+
+		local From = if Way.Shift then Head + Way.Shift else Origin
+		local Goal = Way.On.Position + Way.Offset
+
+		if (not Way.Shift or Clear(Head, From)) and Arrives(From, Goal, Lead, Speed, math.min(Way.Through, Walls or 0)) then
+			return From, Goal, Way.On
+		end
+	end
+
+	local From, Goal, On, Through = Game.Manipulate(Origin, Head, Parts, Lead, Speed, Walls)
+
+	if not From then
+		Ways[Wanted] = nil
+		return nil, nil, nil
+	end
+
+	if WayCount > 50 then
+		table.clear(Ways)
+		WayCount = 0
+	end
+	if not Ways[Wanted] then
+		WayCount += 1
+	end
+	Ways[Wanted] = {
+		At = Now,
+		Through = Through,
+		Shift = if From ~= Origin then From - Head else nil,
+		On = On,
+		Offset = Goal - On.Position,
+	}
+
+	return From, Goal, On
 end
 
 -- Which of Parts a manipulated shot could reach when they cannot be hit as things are, for choosing a target. A search is

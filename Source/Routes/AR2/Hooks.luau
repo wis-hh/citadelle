@@ -337,6 +337,22 @@ return function(self)
 			end)
 			InstantHit = true
 
+			-- the whole flight runs inside one frame, so the game's bullet streak is made and removed without ever being drawn:
+			-- moving it along every step of every pellet is work for nothing
+			local TracerIndex = Hooks.FetchUpvalue(CastLocalBullet, "updateTracer")
+			if TracerIndex then
+				local UpdateTracer = debug.getupvalue(CastLocalBullet, TracerIndex)
+
+				debug.setupvalue(CastLocalBullet, TracerIndex, function(...)
+					if not AtOnce() then
+						return UpdateTracer(...)
+					end
+				end)
+				Base.OnCleanup(function()
+					pcall(debug.setupvalue, CastLocalBullet, TracerIndex, UpdateTracer)
+				end)
+			end
+
 			local RealPackets = Game.Libraries.Packets
 			local PacketsIndex
 
@@ -634,6 +650,7 @@ return function(self)
 
 	-- silent aim: moves Arguments[5] (the aim direction) onto the target
 	local Hopeless, HopelessAt = nil, 0 -- the target the last search found no way to, and when
+	local HopelessFor = 0.3 -- seconds it is not searched again, a search that finds nothing is the dearest one
 
 	local function Redirect(Arguments)
 		-- Arguments[1] is your Character: Zooming is the scope, AimingInput the aim button (Cameras/Character.lua)
@@ -663,7 +680,8 @@ return function(self)
 		-- Spot: the point on the part the ragebot found open, the middle of the part for silent aim
 		local Target, Part, Spot
 		if Rage then
-			Target, Part, Spot = Rage.Select(true)
+			-- the answer the fire loop has just asked for will do: searching again in the same frame made shots hitch
+			Target, Part, Spot = Rage.Select()
 		else
 			Target, Part = Game.GetTarget(true)
 		end
@@ -707,7 +725,7 @@ return function(self)
 		end
 
 		if not Open and States["Combat/Guns/Manipulation"].Value and type(Character) == "table" and Character.Instance
-			and not (Hopeless == Target and os.clock() - HopelessAt < 0.15)
+			and not (Hopeless == Target and os.clock() - HopelessAt < HopelessFor)
 		then
 			local Ok, From, Aim = pcall(function()
 				local Head = Character.Instance:FindFirstChild("Head")
@@ -719,7 +737,7 @@ return function(self)
 				-- the ragebot never goes through anything, whatever Wallbang is set to
 				local Walls = if States["Combat/Guns/Wallbang"].Value and not Rage then States["Combat/Guns/Wallbang/Max"].Value else 0
 
-				return Game.Manipulate(Origin, Head.Position, Game.PartsOf(Target, Part, Names), Lead, Speed, Walls)
+				return Game.ManipulateShot(Origin, Head.Position, Game.PartsOf(Target, Part, Names), Lead, Speed, Walls)
 			end)
 
 			if not Ok then
