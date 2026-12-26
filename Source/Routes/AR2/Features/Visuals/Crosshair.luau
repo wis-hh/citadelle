@@ -8,7 +8,7 @@ local States = Base.Flags
 local Black = Color3.new(0, 0, 0)
 
 -- the same immediate drawing as the player ESP (see Features/Visuals/Players.luau), on a layer above it
-local Immediate = DrawingImmediate
+local Immediate = require("@core/Immediate")
 local PaintLayer = 4
 
 -- where each style puts its rays, in degrees clockwise from straight up
@@ -56,7 +56,7 @@ return function(self)
 			end)
 		end)
 	else
-		warn("[Citadelle] crosshair: this executor has no DrawingImmediate")
+		warn("[Citadelle] crosshair: this executor cannot draw")
 	end
 
 	-- every bullet that lands tells the crosshair whether it hit someone
@@ -222,16 +222,29 @@ return function(self)
 			end
 		end
 
-		--// Hit marker: four short diagonal marks that fly outward and fade
+		--// Hit marker: four diagonal marks that snap outward, shorten and fade
 		if Marker.Value and Age < 1 then
-			local Fade = 1 - math.clamp(Age, 0, 1)
-			local Out = Gap + 4 + Age * 14
+			local Life = math.clamp(Age, 0, 1)
+			local Fade = 1 - Life * Life
+			local Out = Gap + 4 + (1 - (1 - Life) ^ 3) * 9
+			local Reach = 10 - Life * 4
+			local Color = Marker.Color.Value
 
-			for Index = 1, 4 do
-				local Radians = math.rad(45 + (Index - 1) * 90)
-				local Direction = Vector2.new(math.sin(Radians), -math.cos(Radians))
+			-- the glow under all four, then the dark edges, then the marks
+			for Pass = 1, 3 do
+				local Under, Share, Wide = Color, 0.25, Thickness + 4
+				if Pass == 2 then
+					Under, Share, Wide = Black, 0.85, Thickness + 2
+				elseif Pass == 3 then
+					Under, Share, Wide = Color, 1, Thickness
+				end
 
-				Push("Line", Center + Direction * Out, Center + Direction * (Out + 6), Marker.Color.Value, Fade, Thickness)
+				for Index = 1, 4 do
+					local Radians = math.rad(45 + (Index - 1) * 90)
+					local Direction = Vector2.new(math.sin(Radians), -math.cos(Radians))
+
+					Push("Line", Center + Direction * Out, Center + Direction * (Out + Reach), Under, Fade * Share, Wide)
+				end
 			end
 		end
 	end))

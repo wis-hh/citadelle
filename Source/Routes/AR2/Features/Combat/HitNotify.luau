@@ -1,5 +1,6 @@
 local Players = game:GetService("Players")
 local Base = require("@core/Base")
+local Support = require("@core/Support")
 local Tracker = require("@core/Tracker")
 local Hooks = require("@core/Hooks")
 local Game = require("@routes/AR2/Game")
@@ -23,6 +24,11 @@ return function(self)
 	-- that was hit comes from your own bullets: the impact kept here that landed nearest to it, a head, a limb or the body.
 	local Landed = {} -- { Time, Position, Kind }
 	local LastSound = 0
+
+	-- on the server's answer takes its handlers, which takes upvalues: without them the sound is always the instant one
+	local function AtImpact(): boolean
+		return States["Combat/HitSound/Instant"].Value or not Support.Upvalues
+	end
 
 	local function KindOf(Part)
 		local Name = Part.Name
@@ -142,7 +148,7 @@ return function(self)
 		local Kind = KindOf(Part)
 
 		-- the game's own sound plays now (a frame later at most), so this does too, without waiting on the server
-		if States["Combat/HitSound/Enabled"].Value and States["Combat/HitSound/Instant"].Value then
+		if States["Combat/HitSound/Enabled"].Value and AtImpact() then
 			Ping(Kind)
 		end
 
@@ -158,7 +164,7 @@ return function(self)
 
 	local function Hurt(Position, Damage)
 		-- Instant has already played it when the bullet landed
-		if not States["Combat/HitSound/Enabled"].Value or States["Combat/HitSound/Instant"].Value or type(Damage) ~= "number" or Damage <= 0 then
+		if not States["Combat/HitSound/Enabled"].Value or AtImpact() or type(Damage) ~= "number" or Damage <= 0 then
 			return
 		end
 
@@ -184,7 +190,7 @@ return function(self)
 
 	local Handlers
 
-	for _, Value in debug.getupvalues(Game.Libraries.Network.Add) do
+	for _, Value in Support.GetUpvalues(Game.Libraries.Network.Add) do
 		if type(Value) == "table" and rawget(Value, "Bullet Damage") then
 			Handlers = Value
 			break

@@ -2,6 +2,7 @@ local RunService = game:GetService("RunService")
 local Players = game:GetService("Players")
 local CollectionService = game:GetService("CollectionService")
 local Base = require("@core/Base")
+local Support = require("@core/Support")
 local Tracker = require("@core/Tracker")
 local Esp = require("@core/Esp")
 local Game = require("@routes/AR2/Game")
@@ -98,6 +99,11 @@ local function FindEvents()
 
 	Tracker.NewThread(function()
 		local Handlers
+
+		-- the event markers are read out of the map script's handlers, which takes upvalues
+		if not Support.Upvalues then
+			return
+		end
 
 		while not Handlers do
 			for _, Value in debug.getupvalues(Game.Libraries.Network.Add) do
@@ -277,6 +283,11 @@ return function(self)
 	end
 
 	local function IsWatched(Name, Words)
+		-- no watchlist, the usual case: nothing to lower case for every item of every scan
+		if not Words[1] then
+			return false
+		end
+
 		local Lower = string.lower(Name)
 		for _, Word in Words do
 			if string.find(Lower, Word, 1, true) then
@@ -294,7 +305,8 @@ return function(self)
 	for Tag, Set in Tagged do
 		local function Add(Instance)
 			if Instance:IsDescendantOf(workspace) then
-				Set[Instance] = true
+				-- what class it is never changes, so it is asked once here and not by every scan
+				Set[Instance] = Instance:IsA("BasePart")
 			end
 		end
 
@@ -402,8 +414,8 @@ return function(self)
 			local WatchColor = States["World/Loot/WatchColor"].Value
 			local NewAlerts, Extra = {}, 0
 
-			for Node in Tagged[NodeTag] do
-				if not Node:IsA("BasePart") or (Node.Position - Origin).Magnitude > Reach + 10 then
+			for Node, Solid in Tagged[NodeTag] do
+				if not Solid or (Node.Position - Origin).Magnitude > Reach + 10 then
 					continue
 				end
 
@@ -552,7 +564,7 @@ return function(self)
 	local Kit = Esp(States, Base.OnCleanup, 0)
 
 	if not Kit.Ready then
-		warn("[Citadelle] loot ESP: this executor has no DrawingImmediate, nothing will be drawn")
+		warn("[Citadelle] loot ESP: this executor cannot draw, nothing will be shown")
 		return
 	end
 
@@ -561,7 +573,7 @@ return function(self)
 		table.clear(Marks)
 	end)
 
-	local Shown = {} -- { Mark, Point, Distance, Opacity } of the marks on screen this frame, nearest first
+	local Shown = {} -- { Mark, X, Y, Distance, Opacity } of the marks on screen this frame, nearest first
 	local Lists, ListCount = {}, 0
 
 	local function AddLine(List, Text, Color)
@@ -575,10 +587,8 @@ return function(self)
 	end
 
 	-- puts a mark's name in the list near it, or starts one
-	local function AddToList(Point, Mark, Distance, Color, Opacity, Height)
+	local function AddToList(X, Y, Mark, Distance, Color, Opacity, Height)
 		local List
-		-- read once: every list is compared with them
-		local X, Y = Point.X, Point.Y
 
 		for Index = 1, ListCount do
 			local Other = Lists[Index]
@@ -600,7 +610,12 @@ return function(self)
 		end
 
 		if List.Used < ListLines then
-			AddLine(List, `{Mark.Label} [{math.floor(Distance)}]`, Color)
+			-- written out again only when the name or the number of studs is another one
+			local Studs = math.floor(Distance)
+			if Mark.Studs ~= Studs or Mark.Named ~= Mark.Label then
+				Mark.Studs, Mark.Named, Mark.Text = Studs, Mark.Label, `{Mark.Label} [{Studs}]`
+			end
+			AddLine(List, Mark.Text, Color)
 		else
 			List.Extra += 1
 		end
@@ -637,8 +652,7 @@ return function(self)
 
 			local Mark = Marks[Index]
 			local Part = Mark.Part
-			-- an item being picked up has its model unparented, the part keeps its parent
-			if not Part or not Part:IsDescendantOf(workspace) then
+			if not Part then
 				continue
 			end
 
@@ -654,6 +668,12 @@ return function(self)
 				continue
 			end
 
+			-- an item being picked up has its model unparented, the part keeps its parent. Asked last: most marks are
+			-- behind or beside you and are never asked
+			if not Part:IsDescendantOf(workspace) then
+				continue
+			end
+
 			Total += 1
 			local Entry = Shown[Total]
 			if not Entry then
@@ -661,7 +681,7 @@ return function(self)
 				Shown[Total] = Entry
 			end
 
-			Entry.Mark, Entry.Point = Mark, Vector2.new(X, Y)
+			Entry.Mark, Entry.X, Entry.Y = Mark, X, Y
 			Entry.Distance = (Position - Origin).Magnitude
 			Entry.Opacity = Mark.Opacity * Kit.Fade(Entry.Distance, Range)
 		end
@@ -669,10 +689,12 @@ return function(self)
 		-- the dots, farthest first
 		for Index = Total, 1, -1 do
 			local Entry = Shown[Index]
-			Kit.Dot(Entry.Point.X, Entry.Point.Y, Entry.Mark.Color, Entry.Opacity)
+			Kit.Body(Entry.Mark)
+			Kit.Dot(Entry.X, Entry.Y, Entry.Mark.Color, Entry.Opacity)
 		end
 
 		-- the names, nearest first so that the nearest heads each list
+		Kit.Body()
 		ListCount = 0
 
 		for Index = 1, Total do
@@ -681,7 +703,7 @@ return function(self)
 
 			-- Show Names only covers loot, deployables and bodies always carry their name
 			if LootNames or not Mark.Loot then
-				AddToList(Entry.Point, Mark, Entry.Distance, Mark.Color, Entry.Opacity, Kit.TextSize * 2.5)
+				AddToList(Entry.X, Entry.Y, Mark, Entry.Distance, Mark.Color, Entry.Opacity, Kit.TextSize * 2.5)
 			end
 		end
 

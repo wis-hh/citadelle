@@ -322,10 +322,9 @@ Game.HitParts = HitParts
 -- set is for the rays that carry on past something.
 local FirstParams, PastParams = nil, nil
 local Skipped = {} -- the folders FirstParams was last given
-local function Clear(From: Vector3, To: Vector3, Walls: number?): (boolean, number)
-	local Left = Walls or 0
-	local Used = 0
 
+-- the folders every check skips. Looked up once for a whole path, not once for every straight piece of it
+local function LookUp()
 	local Characters = workspace:FindFirstChild("Characters")
 	local Zombies = workspace:FindFirstChild("Zombies")
 	local Effects = workspace:FindFirstChild("Effects")
@@ -339,6 +338,17 @@ local function Clear(From: Vector3, To: Vector3, Walls: number?): (boolean, numb
 		Skipped.Characters, Skipped.Zombies, Skipped.Effects = Characters, Zombies, Effects
 		FirstParams.FilterDescendantsInstances = { Characters, Zombies, Effects }
 	end
+end
+
+-- LookedUp: LookUp has just been run, for this path
+local function Clear(From: Vector3, To: Vector3, Walls: number?, LookedUp: boolean?): (boolean, number)
+	local Left = Walls or 0
+	local Used = 0
+
+	if not LookedUp then
+		LookUp()
+	end
+	local Characters, Zombies, Effects = Skipped.Characters, Skipped.Zombies, Skipped.Effects
 
 	local Params = FirstParams
 	local Ignore = nil
@@ -386,6 +396,7 @@ local function Arrives(Origin: Vector3, Goal: Vector3, Lead: ((number) -> Vector
 	-- a few straight pieces follow the curve closely
 	local Steps = math.clamp(math.ceil((Goal - Origin).Magnitude / 60), 1, 6)
 	local Left = Walls or 0
+	LookUp()
 
 	-- the far end first, where cover usually is, then yours: a blocked path is turned down in a ray or two. The answer is
 	-- the same in any order
@@ -393,7 +404,7 @@ local function Arrives(Origin: Vector3, Goal: Vector3, Lead: ((number) -> Vector
 		local Step = if Index == 1 then Steps elseif Index == 2 then 1 else Index - 1
 		local From = if Step == 1 then Origin else Ballistics.Position(Origin, Direction, Speed, Gravity, Time * (Step - 1) / Steps)
 		local To = Ballistics.Position(Origin, Direction, Speed, Gravity, Time * Step / Steps)
-		local Open, Used = Clear(From, To, Left)
+		local Open, Used = Clear(From, To, Left, true)
 		if not Open then
 			return false
 		end

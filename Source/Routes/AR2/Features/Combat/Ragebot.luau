@@ -283,8 +283,13 @@ return function(self)
 		local Names = Wanted()
 		local Candidates = {}
 
+		-- read once for every candidate: nothing moves you or the view while they are looked through
+		local Stand, Eye = Root.Position, Camera.CFrame.Position
+		-- all around (FOV 360) with another priority than the crosshair, the angle decides nothing
+		local Angled = Closest or Half + 1e-3 < math.pi
+
 		local function Consider(Player, Model)
-			if not Model or Model == Character.Instance or not Alive(Model) then
+			if not Model or Model == Character.Instance then
 				return
 			end
 
@@ -293,14 +298,16 @@ return function(self)
 				return
 			end
 
-			local Away = (Body.Position - Root.Position).Magnitude
-			if Away > Range then
+			-- range before health: there can be hundreds of zombies and most are far out of it
+			local Position = Body.Position
+			local Away = (Position - Stand).Magnitude
+			if Away > Range or not Alive(Model) then
 				return
 			end
 
 			-- how far off your view it is
-			local Angle = math.acos(math.clamp(View:Dot((Body.Position - Camera.CFrame.Position).Unit), -1, 1))
-			if Angle > Half + 1e-3 then
+			local Angle = Angled and math.acos(math.clamp(View:Dot((Position - Eye).Unit), -1, 1))
+			if Angled and Angle > Half + 1e-3 then
 				return
 			end
 

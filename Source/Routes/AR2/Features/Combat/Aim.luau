@@ -2,6 +2,7 @@ local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local GuiService = game:GetService("GuiService")
 local Base = require("@core/Base")
+local Support = require("@core/Support")
 local Tracker = require("@core/Tracker")
 local Targeting = require("@core/Targeting")
 local Ballistics = require("@core/Ballistics")
@@ -14,7 +15,7 @@ local Black = Color3.new(0, 0, 0)
 local MaxPitch = math.rad(80) -- the game clamps its pitch to this
 local AimPriority = 9 -- the game's camera steps at render priority 10, the angles are changed just before it
 
-local Immediate = DrawingImmediate
+local Immediate = require("@core/Immediate")
 local PaintLayer = 3
 
 -- The game's character camera is a module that writes Camera.CFrame itself every frame, from a table { Pitch, Yaw }
@@ -39,7 +40,7 @@ return function(self)
 		if Step ~= AnglesOf then
 			AnglesOf, Angles = Step, nil
 
-			for _, Value in debug.getupvalues(Step) do
+			for _, Value in Support.GetUpvalues(Step) do
 				if type(Value) == "table" and type(rawget(Value, "Pitch")) == "number" and type(rawget(Value, "Yaw")) == "number" then
 					Angles = Value
 					break
@@ -390,7 +391,7 @@ return function(self)
 		Command[6], Command[7], Command[8], Command[9], Command[10] = E, F, G, H, I
 	end
 
-	local Arity = { Circle = 6, FilledCircle = 5, Rectangle = 6, OutlinedText = 9 }
+	local Arity = { Line = 5, Circle = 6, FilledCircle = 5, OutlinedText = 9 }
 
 	if Immediate then
 		local Paint = Immediate.GetPaint(PaintLayer):Connect(function()
@@ -408,7 +409,7 @@ return function(self)
 			end)
 		end)
 	else
-		warn("[Citadelle] aim: this executor has no DrawingImmediate, the target indicators will not show")
+		warn("[Citadelle] aim: this executor cannot draw, the target indicators will not show")
 	end
 
 	local function DrawBox(Camera, Target, Color, Opacity)
@@ -445,9 +446,32 @@ return function(self)
 			end
 		end
 
-		local Position, Extent = Vector2.new(MinX, MinY), Vector2.new(MaxX - MinX, MaxY - MinY)
-		Push("Rectangle", Position, Extent, Black, Opacity * 0.8, 0, 3)
-		Push("Rectangle", Position, Extent, Color, Opacity, 0, 1)
+		-- a lock: four corners that close in on the body and ease out again
+		local Out = 1.5 + math.sin(os.clock() * 5)
+		local Left, Top = MinX - Out, MinY - Out
+		local Right, Bottom = MaxX + Out, MaxY + Out
+		local Length = math.clamp(math.min(Right - Left, Bottom - Top) * 0.28, 4, 40)
+
+		-- the glow, then the black edge, then the color, each over the one before
+		for Pass = 1, 3 do
+			local Under, Share, Thickness = Color, 0.3, 5
+			if Pass == 2 then
+				Under, Share, Thickness = Black, 0.8, 4
+			elseif Pass == 3 then
+				Under, Share, Thickness = Color, 1, 2
+			end
+
+			for Index = 1, 4 do
+				local X, Across = Left, Length
+				local Y, Down = Top, Length
+				if Index % 2 == 0 then X, Across = Right, -Length end
+				if Index > 2 then Y, Down = Bottom, -Length end
+
+				local Corner = Vector2.new(X, Y)
+				Push("Line", Corner, Vector2.new(X + Across, Y), Under, Opacity * Share, Thickness)
+				Push("Line", Corner, Vector2.new(X, Y + Down), Under, Opacity * Share, Thickness)
+			end
+		end
 	end
 
 	Tracker.Connection(RunService.RenderStepped:Connect(function()
@@ -490,8 +514,10 @@ return function(self)
 			if Point.Z > 0 then
 				local Center = Vector2.new(Point.X, Point.Y)
 				local Opacity = 1 - Prediction.Color.Alpha
-				Push("FilledCircle", Center, 3, Prediction.Color.Value, Opacity, 12)
-				Push("Circle", Center, 4, Black, Opacity * 0.8, 12, 1)
+				-- a diamond, as the loot marks are, with a glow that beats
+				Push("FilledCircle", Center, 9 + math.sin(os.clock() * 5) * 2, Prediction.Color.Value, Opacity * 0.2, 4)
+				Push("FilledCircle", Center, 6, Black, Opacity * 0.8, 4)
+				Push("FilledCircle", Center, 4, Prediction.Color.Value, Opacity, 4)
 			end
 		end
 

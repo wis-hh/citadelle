@@ -44,10 +44,19 @@ function Motion.Record(Key: Instance, Position: Vector3, Longer: number?)
 		return
 	end
 
-	table.insert(Points, { Time = Now, Position = Position })
+	-- the point that dropped out last time is filled again: a new table for every body every frame is what costs here
+	local Point = Track.Spare
+	if Point then
+		Track.Spare = nil
+		Point.Time, Point.Position = Now, Position
+	else
+		Point = { Time = Now, Position = Position }
+	end
+
+	table.insert(Points, Point)
 
 	while #Points > Most or (#Points > 2 and Now - Points[1].Time > Span) do
-		table.remove(Points, 1)
+		Track.Spare = table.remove(Points, 1)
 	end
 
 	-- the line is fitted when the speed is asked for: every body is recorded every frame, but only targets are read

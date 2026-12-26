@@ -32,6 +32,11 @@ local SightVehicle = nil
 Targeting.Marks = {} :: { [number]: { [string]: boolean } }
 
 local function MarksOf(Player: Player?, Character: Model?)
+	-- nobody marked is the usual case, and then there is no need to ask whose character each zombie is, every pass
+	if next(Targeting.Marks) == nil then
+		return nil
+	end
+
 	Player = Player or Character and Players:GetPlayerFromCharacter(Character)
 	return Player and Targeting.Marks[Player.UserId]
 end
@@ -107,12 +112,16 @@ function Targeting.GetClosest(Options: Options): (Model?, BasePart?, number?)
 	local LocalRoot = LocalCharacter and LocalCharacter:FindFirstChild("HumanoidRootPart")
 	if not LocalRoot then return nil, nil, nil end
 
+	-- read once for the pass: every part is measured before any filter runs, nothing here can move us in between
+	local From = LocalRoot.Position
+
 	-- where one part is relative to the mouse and to us, nil when it is off screen, too far or outside the FOV
 	local function Evaluate(Part: BasePart)
-		local WorldDistance = (Part.Position - LocalRoot.Position).Magnitude
+		local Position = Part.Position
+		local WorldDistance = (Position - From).Magnitude
 		if Radius and WorldDistance > Radius then return nil end
 
-		local ScreenPosition, OnScreen = Camera:WorldToViewportPoint(Part.Position)
+		local ScreenPosition, OnScreen = Camera:WorldToViewportPoint(Position)
 		if not OnScreen then return nil end
 
 		local MouseDistance = (MousePosition - Vector2.new(ScreenPosition.X, ScreenPosition.Y)).Magnitude
@@ -123,22 +132,29 @@ function Targeting.GetClosest(Options: Options): (Model?, BasePart?, number?)
 
 	-- the usable aim parts of a character, closest to the mouse first
 	-- without ClosestPart only the first part that exists is judged
+	-- nil when no part is usable: most of a crowd is out of range or outside the circle, and costs no table then
 	local function Measure(Character: Model)
-		local Found = {}
+		local Found = nil
 
 		for _, Name in Names do
 			local Part = Character:FindFirstChild(Name)
 			if Part and Part:IsA("BasePart") then
 				local Entry = Evaluate(Part)
 				if Entry then
-					table.insert(Found, Entry)
+					if Found then
+						table.insert(Found, Entry)
+					else
+						Found = { Entry }
+					end
 				end
 
 				if not Options.ClosestPart then break end
 			end
 		end
 
-		table.sort(Found, function(A, B) return A.Mouse < B.Mouse end)
+		if Found and #Found > 1 then
+			table.sort(Found, function(A, B) return A.Mouse < B.Mouse end)
+		end
 		return Found
 	end
 
@@ -149,7 +165,7 @@ function Targeting.GetClosest(Options: Options): (Model?, BasePart?, number?)
 		if not Character then return end
 
 		local Entries = Measure(Character)
-		if #Entries == 0 then return end
+		if not Entries then return end
 
 		local Least = math.huge
 		for _, Entry in Entries do

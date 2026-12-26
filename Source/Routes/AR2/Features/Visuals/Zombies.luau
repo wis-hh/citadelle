@@ -104,7 +104,7 @@ return function(self)
 	local Kit = Esp(States, Base.OnCleanup, 1)
 
 	if not Kit.Ready then
-		warn("[Citadelle] zombie ESP: this executor has no DrawingImmediate, only the highlight and alerts will work")
+		warn("[Citadelle] zombie ESP: this executor cannot draw, only the highlight and alerts will work")
 	end
 
 	--// Config lookups, cached per zombie name
@@ -248,6 +248,11 @@ return function(self)
 		local Fade = State.Transparency == nil or math.abs(State.Transparency - Transparency) > 0.004
 		local Show = not Entry.ChamsShown
 		local Real = Game.HitboxRealSizes
+
+		-- most frames nothing changed, and the adornments are not walked at all
+		if not (Resize or Recolor or Fade or Show) then
+			return
+		end
 
 		for Part, Adornment in Entry.Chams do
 			if Resize then
@@ -528,13 +533,18 @@ return function(self)
 	local Spots, Points = {}, {}
 
 	-- after FitBox, which leaves every limb's place in the camera's space in Entry.Frames
-	local function DrawSkeleton(Entry, Now, Color, Opacity)
+	local Strokes = {} -- the bones of the body being drawn, as Kit.Lines takes them
+
+	local SmallBody = 60 -- pixels: a skeleton shorter than this is drawn without its black edges
+
+	local function DrawSkeleton(Entry, Now, Color, Opacity, Bare)
 		if Entry.JointsFor ~= Entry.Parts or Now >= Entry.NextJoints then
 			FindJoints(Entry, Now)
 		end
 
 		table.clear(Spots)
 		table.clear(Points)
+		local Count = 0
 
 		for Key, Index in Entry.JointLimbs do
 			local Spot = Entry.Frames[Index] * Entry.JointOffsets[Key]
@@ -556,9 +566,12 @@ return function(self)
 			end
 
 			if A then
-				Kit.Line(A, B, Color, Opacity)
+				Strokes[Count + 1], Strokes[Count + 2] = A, B
+				Count += 2
 			end
 		end
+
+		Kit.Lines(Strokes, Count, Color, Opacity, Bare)
 	end
 
 	--// One zombie
@@ -575,7 +588,8 @@ return function(self)
 		end
 	end
 
-	local function AddLine(Side, Text, Color, Opacity, Size)
+	-- Tag is "Name", "Info" or "Flag": ScreenGui ESP writes the last two in small capitals
+	local function AddLine(Side, Text, Color, Opacity, Size, Tag)
 		LineCount += 1
 		local Line = Lines[LineCount]
 		if not Line then
@@ -583,8 +597,13 @@ return function(self)
 			Lines[LineCount] = Line
 		end
 
-		Line[1], Line[2], Line[3], Line[4] = Text, Color, Opacity, Size or Kit.TextSize
+		Line[1], Line[2], Line[3], Line[4], Line[5] = Text, Color, Opacity, Size or Kit.TextSize, Tag
 		table.insert(Sides[Side], Line)
+	end
+
+	-- one line of the text around a body, on the side the layout puts it
+	local function Add(Layout, Key, ...)
+		AddLine(Layout[Key] or DefaultLayout[Key], ...)
 	end
 
 	local function DistanceText(Entry)
@@ -605,6 +624,8 @@ return function(self)
 		Right, Bottom = math.ceil(Right) + 1, math.ceil(Bottom) + 1
 		local Middle = (Left + Right) / 2
 
+		Kit.Body(Entry)
+
 		local Unusual = TagColors[Entry.Type.Tags[1]]
 		local Fade = Kit.Fade(Entry.Distance, Settings.MaxDistance)
 
@@ -613,23 +634,19 @@ return function(self)
 		end
 
 		if Settings.Skeleton then
-			DrawSkeleton(Entry, Now, Settings.SkeletonColor, Settings.SkeletonOpacity * Fade)
+			DrawSkeleton(Entry, Now, Settings.SkeletonColor, Settings.SkeletonOpacity * Fade, Bottom - Top < SmallBody)
 		end
 
 		-- the text goes on the sides picked in the preview on this tab, in the order the preview stacks it
 		local Layout = Settings.Layout
 		ClearSides()
 
-		local function Add(Key, ...)
-			AddLine(Layout[Key] or DefaultLayout[Key], ...)
-		end
-
 		if Settings.Names then
-			Add("Name", KnownName(Entry, Now), Unusual or Settings.NameColor, Settings.NameOpacity * Fade)
+			Add(Layout, "Name", KnownName(Entry, Now), Unusual or Settings.NameColor, Settings.NameOpacity * Fade, nil, "Name")
 		end
 
 		if Settings.Distance then
-			Add("Distance", DistanceText(Entry), Muted, Fade)
+			Add(Layout, "Distance", DistanceText(Entry), Muted, Fade, nil, "Info")
 		end
 
 		if Settings.Type then
@@ -637,12 +654,12 @@ return function(self)
 			if StateOf(Entry, "Buried", Now) == true then
 				Text ..= " (buried)"
 			end
-			Add("Item", Text, Unusual or White, Fade)
+			Add(Layout, "Item", Text, Unusual or White, Fade, nil, "Info")
 		end
 
 		local Behavior = Settings.Chase and Behaviors[StateOf(Entry, "AgroState", Now)]
 		if Behavior then
-			Add("Flags", Behavior[1], Behavior[2], Fade, math.max(Kit.TextSize - 3, 11))
+			Add(Layout, "Flags", Behavior[1], Behavior[2], Fade, math.max(Kit.TextSize - 3, 11), "Flag")
 		end
 
 		for Side, List in Sides do
@@ -717,6 +734,8 @@ return function(self)
 	end
 
 	local function DrawHordes(Settings, Origin)
+		Kit.Body()
+
 		local Closest, ClosestSize = math.huge, 0
 
 		for _, Group in Hordes do

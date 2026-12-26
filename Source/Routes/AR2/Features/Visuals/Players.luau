@@ -106,7 +106,7 @@ return function(self)
 	local Kit = Esp(States, Base.OnCleanup, 2)
 
 	if not Kit.Ready then
-		warn("[Citadelle] player ESP: this executor has no DrawingImmediate, only chams will show")
+		warn("[Citadelle] player ESP: this executor cannot draw, only chams will show")
 	end
 
 	--// Chams
@@ -134,11 +134,20 @@ return function(self)
 		Entry.ChamState = nil
 	end
 
+	local function UnwatchSizes(Entry)
+		for _, Connection in Entry.SizeWatch do
+			Connection:Disconnect()
+		end
+		table.clear(Entry.SizeWatch)
+		table.clear(Entry.Sizes)
+	end
+
 	local function Remove(Entry)
 		for _, Connection in Entry.Connections do
 			Connection:Disconnect()
 		end
 
+		UnwatchSizes(Entry)
 		DestroyChams(Entry)
 		Entries[Entry.Model] = nil
 	end
@@ -188,6 +197,16 @@ return function(self)
 			end
 		end
 
+		-- the box reads every limb's size every frame: it is kept, and read again only after the limb says it changed
+		if not Same then
+			UnwatchSizes(Entry)
+			for Index, Part in Parts do
+				table.insert(Entry.SizeWatch, Part:GetPropertyChangedSignal("Size"):Connect(function()
+					Entry.Sizes[Index] = nil
+				end))
+			end
+		end
+
 		Entry.Parts = if Same then Old else Parts
 		Entry.Named = Named
 		Entry.Motors = Motors
@@ -211,6 +230,8 @@ return function(self)
 			Chams = {},
 			ChamsShown = false,
 			Connections = {},
+			Sizes = {},
+			SizeWatch = {},
 			Dirty = true,
 			NextRebuild = 0,
 		}
@@ -297,22 +318,45 @@ return function(self)
 			return nil
 		end
 
-		local Text = DisplayName(Name)
+		local Attachments = WithAttachments and type(Equipped) == "table" and Equipped.Attachments
+		if type(Attachments) ~= "table" then
+			return DisplayName(Name)
+		end
 
-		if WithAttachments and type(Equipped) == "table" and type(Equipped.Attachments) == "table" then
-			local Fitted = {}
-			for _, Slot in AttachmentSlots do
-				local Attachment = Equipped.Attachments[Slot]
-				if type(Attachment) == "string" and Attachment ~= "" then
-					table.insert(Fitted, DisplayName(Attachment))
-				end
-			end
+		-- the text is put together again only when the item or something on it is another one
+		local Kept = Entry.Held
+		if not Kept then
+			Kept = { Fitted = {} }
+			Entry.Held = Kept
+		end
 
-			if #Fitted > 0 then
-				Text ..= ` [{table.concat(Fitted, ", ")}]`
+		local Same = Kept.Name == Name
+		for _, Slot in AttachmentSlots do
+			local Attachment = Attachments[Slot]
+			if Kept.Fitted[Slot] ~= Attachment then
+				Kept.Fitted[Slot] = Attachment
+				Same = false
 			end
 		end
 
+		if Same then
+			return Kept.Text
+		end
+
+		local Fitted = {}
+		for _, Slot in AttachmentSlots do
+			local Attachment = Attachments[Slot]
+			if type(Attachment) == "string" and Attachment ~= "" then
+				table.insert(Fitted, DisplayName(Attachment))
+			end
+		end
+
+		local Text = DisplayName(Name)
+		if #Fitted > 0 then
+			Text ..= ` [{table.concat(Fitted, ", ")}]`
+		end
+
+		Kept.Name, Kept.Text = Name, Text
 		return Text
 	end
 
@@ -341,10 +385,37 @@ return function(self)
 		Entry.InInventory = Open and not Aiming and not Entry.ClosedInventory
 	end
 
-	local function AddFlags(Entry, Now, Lines)
+	--// The text around one body, by side
+	-- The tables are kept and filled again: making new ones for every body every frame is what costs
+	local Sides = { Top = {}, Bottom = {}, Left = {}, Right = {} }
+	local Clear = { Top = 0, Bottom = 0, Left = 0, Right = 0 }
+	local Lines, LineCount = {}, 0
+
+	local function ClearSides()
+		LineCount = 0
+		for Side, List in Sides do
+			table.clear(List)
+			Clear[Side] = 0
+		end
+	end
+
+	-- Tag is "Name", "Info" or "Flag": ScreenGui ESP writes the last two in small capitals
+	local function AddLine(Side, Text, Color, Opacity, Size, Tag)
+		LineCount += 1
+		local Line = Lines[LineCount]
+		if not Line then
+			Line = {}
+			Lines[LineCount] = Line
+		end
+
+		Line[1], Line[2], Line[3], Line[4], Line[5] = Text, Color, Opacity, Size or Kit.TextSize, Tag
+		table.insert(Sides[Side], Line)
+	end
+
+	local function AddFlags(Entry, Now, Side, Opacity, Size)
 		-- heard by Features/Combat/Threats.luau, it needs no animator
 		if Game.IsReloading and Game.IsReloading(Entry.Model) then
-			table.insert(Lines, { "RELOAD", ReloadFlag })
+			AddLine(Side, "RELOAD", ReloadFlag, Opacity, Size, "Flag")
 		end
 
 		local Animator = GetAnimator(Entry, Now)
@@ -354,24 +425,24 @@ return function(self)
 		end
 
 		if Known.Zooming == true then
-			table.insert(Lines, { "AIM", AimFlag })
+			AddLine(Side, "AIM", AimFlag, Opacity, Size, "Flag")
 		end
 
 		local Stance = Stances[Known.MoveState]
 		if Stance then
-			table.insert(Lines, { Stance, White })
+			AddLine(Side, Stance, White, Opacity, Size, "Flag")
 		end
 
 		if IsOn(Known.Light) then
-			table.insert(Lines, { "LIGHT", LightFlag })
+			AddLine(Side, "LIGHT", LightFlag, Opacity, Size, "Flag")
 		end
 
 		if IsOn(Known.Binoculars) then
-			table.insert(Lines, { "BINOCS", BinocularFlag })
+			AddLine(Side, "BINOCS", BinocularFlag, Opacity, Size, "Flag")
 		end
 
 		if Entry.InInventory then
-			table.insert(Lines, { "INVENTORY", InventoryFlag })
+			AddLine(Side, "INVENTORY", InventoryFlag, Opacity, Size, "Flag")
 		end
 	end
 
@@ -432,9 +503,9 @@ return function(self)
 		return Vector2.new(HalfW + Relative.X / Depth * Scale, HalfH - Relative.Y / Depth * Scale)
 	end
 
-	-- a world segment on screen, cut at the near plane so one end behind the camera does not flip across the screen
-	local function Segment(From, To)
-		local A, B = Inverse * From, Inverse * To
+	-- a segment on screen, both ends already in the camera's space, cut at the near plane so one end behind the camera
+	-- does not flip across the screen
+	local function Segment(A, B)
 		local DepthA, DepthB = -A.Z, -B.Z
 
 		if DepthA <= NearPlane and DepthB <= NearPlane then
@@ -468,37 +539,50 @@ return function(self)
 	-- turn with the limbs, a body seen from the side gives a narrow rectangle, from the front a wide one, and a
 	-- crouching or prone body a short or long one. Returns nil when a corner is behind the near plane: the camera is
 	-- inside or touching the character and no honest rectangle exists.
-	local function FitBox(Parts)
+	local function FitBox(Entry)
+		local Sizes, Real = Entry.Sizes, Game.HitboxRealSizes
+		-- the edges as x and y over the depth, turned into pixels at the end
 		local MinX, MinY, MaxX, MaxY = math.huge, math.huge, -math.huge, -math.huge
 
-		for _, Part in Parts do
+		for Index, Part in Entry.Parts do
 			local Relative = Inverse * Part.CFrame
 			-- an enlarged head (Hitbox Expander) still draws at its real size
-			local Real = Game.HitboxRealSizes and Game.HitboxRealSizes[Part]
-			local Half = (Real or Part.Size) * 0.5
+			local Size = Real and Real[Part]
+			if Size then
+				-- read again once it is no longer enlarged, whether or not the change has been told yet
+				Sizes[Index] = nil
+			else
+				Size = Sizes[Index]
+				if not Size then
+					Size = Part.Size
+					Sizes[Index] = Size
+				end
+			end
+
+			local Half = Size * 0.5
 			local Centre = Relative.Position
-			local X = Relative.XVector * Half.X
-			local Y = Relative.YVector * Half.Y
-			local Z = Relative.ZVector * Half.Z
+			local Across, Up, Back = Relative.XVector * Half.X, Relative.YVector * Half.Y, Relative.ZVector * Half.Z
 
-			for Corner = 0, 7 do
-				local Point = Centre
-					+ (if Corner % 2 == 0 then X else -X)
-					+ (if Corner % 4 < 2 then Y else -Y)
-					+ (if Corner < 4 then Z else -Z)
+			-- the eight corners, two at a time
+			for Edge = 1, 4 do
+				local Middle = if Edge <= 2 then Centre + Across else Centre - Across
+				Middle = if Edge % 2 == 1 then Middle + Up else Middle - Up
 
-				local Depth = -Point.Z
-				if Depth <= NearPlane then
+				local A, B = Middle + Back, Middle - Back
+				local DepthA, DepthB = -A.Z, -B.Z
+				if DepthA <= NearPlane or DepthB <= NearPlane then
 					return nil
 				end
 
-				local ScreenX = HalfW + Point.X / Depth * Scale
-				local ScreenY = HalfH - Point.Y / Depth * Scale
+				local LeftX, RightX = A.X / DepthA, B.X / DepthB
+				if LeftX > RightX then LeftX, RightX = RightX, LeftX end
+				if LeftX < MinX then MinX = LeftX end
+				if RightX > MaxX then MaxX = RightX end
 
-				if ScreenX < MinX then MinX = ScreenX end
-				if ScreenX > MaxX then MaxX = ScreenX end
-				if ScreenY < MinY then MinY = ScreenY end
-				if ScreenY > MaxY then MaxY = ScreenY end
+				local LowY, HighY = A.Y / DepthA, B.Y / DepthB
+				if LowY > HighY then LowY, HighY = HighY, LowY end
+				if LowY < MinY then MinY = LowY end
+				if HighY > MaxY then MaxY = HighY end
 			end
 		end
 
@@ -506,7 +590,7 @@ return function(self)
 			return nil
 		end
 
-		return MinX, MinY, MaxX, MaxY
+		return HalfW + MinX * Scale, HalfH - MaxY * Scale, HalfW + MaxX * Scale, HalfH - MinY * Scale
 	end
 
 	--// Settings for one frame
@@ -584,21 +668,39 @@ return function(self)
 		return Fallback and Fallback.Position
 	end
 
-	local function DrawSkeleton(Entry, Color, Opacity)
-		local Points = {}
+	-- the joints of the body being drawn, in the camera's space: most are the end of two or three bones
+	local Spots = {}
+
+	local function SpotOf(Entry, Key)
+		local Spot = Spots[Key]
+		if not Spot then
+			local Point = JointPoint(Entry, Key)
+			Spot = Point and Inverse * Point
+			Spots[Key] = Spot
+		end
+		return Spot
+	end
+
+	local Strokes = {} -- the bones of the body being drawn, as Kit.Lines takes them
+	local SmallBody = 60 -- pixels: a skeleton shorter than this is drawn without its black edges
+
+	local function DrawSkeleton(Entry, Color, Opacity, Bare)
+		table.clear(Spots)
+		local Count = 0
 
 		for _, Bone in Bones do
-			local From = Points[Bone[1]] or JointPoint(Entry, Bone[1])
-			local To = Points[Bone[2]] or JointPoint(Entry, Bone[2])
-			Points[Bone[1]], Points[Bone[2]] = From, To
+			local From, To = SpotOf(Entry, Bone[1]), SpotOf(Entry, Bone[2])
 
 			if From and To then
 				local A, B = Segment(From, To)
 				if A then
-					Kit.Line(A, B, Color, Opacity)
+					Strokes[Count + 1], Strokes[Count + 2] = A, B
+					Count += 2
 				end
 			end
 		end
+
+		Kit.Lines(Strokes, Count, Color, Opacity, Bare)
 	end
 
 	local function DrawArrow(Relative, Color, Opacity)
@@ -645,9 +747,15 @@ return function(self)
 		return Entry.Seen
 	end
 
-	local function UpdateChams(Entry, Show, Settings, Squad, Camera, Now)
+	local function UpdateChams(Entry, Show, Settings, Squad, Camera, Now, Relative)
 		if not Show or not Settings.Chams then
 			HideChams(Entry)
+			return
+		end
+
+		-- off screen none of the adornments can be seen and they follow the limbs by themselves: color, fade and line of
+		-- sight wait until the body is back, and are done in that same frame (the zombie ESP does the same)
+		if Entry.ChamsShown and Entry.ChamsFor == Entry.Parts and not Entry.Dead and not MaybeVisible(Relative) then
 			return
 		end
 
@@ -701,6 +809,11 @@ return function(self)
 		local Show = not Entry.ChamsShown
 		local Real = Game.HitboxRealSizes
 
+		-- most frames nothing changed, and the adornments are not walked at all
+		if not (Resize or Recolor or Fade or Walls or Show) then
+			return
+		end
+
 		for Part, Adornment in Entry.Chams do
 			if Resize then
 				local Size = ((Real and Real[Part]) or Part.Size) * ChamsInflate
@@ -751,10 +864,12 @@ return function(self)
 		local Squad = not Dead and IsSquad(Entry, Now)
 		Marked = Entry.Player and MarkOf(Entry.Player) or nil
 		local Show = if Dead then Settings.Show["Dead Players"] elseif Squad then Settings.Show["Squad Members"] else Settings.Show.Enemies
-		local Distance = (Root.Position - Origin).Magnitude
+		local Position = Root.Position
+		local Distance = (Position - Origin).Magnitude
+		local Relative = Inverse * Position
 
 		Show = Show == true and Distance <= Settings.MaxDistance
-		UpdateChams(Entry, Show, Settings, Squad, Camera, Now)
+		UpdateChams(Entry, Show, Settings, Squad, Camera, Now, Relative)
 
 		Entry.Distance = Distance
 
@@ -766,16 +881,17 @@ return function(self)
 			return
 		end
 
+		Kit.Body(Entry)
+
 		local Fade = Kit.Fade(Distance, Settings.MaxDistance)
 		local Head = Entry.Named.Head
 		local Warned = Settings.Warn and not Dead and not Squad and Head ~= nil and Settings.Mine ~= nil
 			and IsAimingAt(Entry, Now, Head, Settings.Mine)
-		local Relative = Inverse * Root.Position
 		local Left, Top, Right, Bottom
 		local OffScreen = not MaybeVisible(Relative)
 
 		if not OffScreen then
-			Left, Top, Right, Bottom = FitBox(Entry.Parts)
+			Left, Top, Right, Bottom = FitBox(Entry)
 
 			-- fitted, but the whole box is past an edge of the screen
 			if Left and (Right < 0 or Left > HalfW * 2 or Bottom < 0 or Top > HalfH * 2) then
@@ -815,7 +931,7 @@ return function(self)
 
 		if Settings.Snaplines and not Dead then
 			local Color, Opacity = Pick(Squad, Settings, Settings.SnaplineColor, Settings.SnaplineOpacity)
-			Kit.Line(Vector2.new(HalfW, HalfH * 2), Vector2.new(Middle, Bottom), Override or Color, Opacity * Fade)
+			Kit.Snapline(Vector2.new(HalfW, HalfH * 2), Vector2.new(Middle, Bottom), Override or Color, Opacity * Fade)
 		end
 
 		if Settings.Boxes then
@@ -826,7 +942,7 @@ return function(self)
 
 		if Settings.Skeleton then
 			local Color, Opacity = Pick(Squad, Settings, Settings.SkeletonColor, Settings.SkeletonOpacity)
-			DrawSkeleton(Entry, Override or Color, Opacity * Fade)
+			DrawSkeleton(Entry, Override or Color, Opacity * Fade, Bottom - Top < SmallBody)
 		end
 
 		if Settings.HeadDot and Head then
@@ -836,26 +952,22 @@ return function(self)
 			if Depth > NearPlane then
 				local Color, Opacity = Pick(Squad, Settings, Settings.HeadDotColor, Settings.HeadDotOpacity)
 				local Radius = math.clamp(((Game.HitboxRealSizes and Game.HitboxRealSizes[Head]) or Head.Size).Y * 0.5 / Depth * Scale, 2, 60)
-				Kit.Push("Circle", ToScreen(Point), Radius, Color, Opacity * Fade, 20, 1)
+				Kit.Ring(ToScreen(Point), Radius, Color, Opacity * Fade)
 			end
 		end
 
 		if Settings.Look and Head and not Dead then
-			local From, To = Segment(Head.Position, Head.Position + LookDirection(Entry, Now, Head) * LookLength)
+			local At = Head.Position
+			local From, To = Segment(Inverse * At, Inverse * (At + LookDirection(Entry, Now, Head) * LookLength))
 			if From then
 				local Color, Opacity = Pick(Squad, Settings, Settings.LookColor, Settings.LookOpacity)
-				Kit.Line(From, To, Color, Opacity * Fade)
+				Kit.Stroke(From, To, Color, Opacity * Fade)
 			end
 		end
 
 		-- the health bar and the text go on the sides picked in the preview on the Players tab
 		local Layout = Settings.Layout
-		local Sides = { Top = {}, Bottom = {}, Left = {}, Right = {} }
-		local Clear = { Top = 0, Bottom = 0, Left = 0, Right = 0 }
-
-		local function Add(Key, Text, Color, Opacity, Size)
-			table.insert(Sides[Layout[Key]], { Text, Color, Opacity, Size or Kit.TextSize })
-		end
+		ClearSides()
 
 		if Settings.Health and not Dead then
 			-- no bar at all when the health is not known, rather than a full one that never moves
@@ -871,37 +983,38 @@ return function(self)
 				else Model.Name
 
 			local Color, Opacity = Pick(Squad, Settings, Settings.NameColor, Settings.NameOpacity)
-			Add("Name", Name, Color, Opacity * Fade)
+			AddLine(Layout.Name, Name, Color, Opacity * Fade, nil, "Name")
 		end
 
 		if Settings.Distance then
-			Add("Distance", string.format("%d studs", math.round(Distance)), White, Fade)
+			local Studs = math.round(Distance)
+			if Entry.Studs ~= Studs then
+				Entry.Studs, Entry.StudsText = Studs, string.format("%d studs", Studs)
+			end
+			AddLine(Layout.Distance, Entry.StudsText, White, Fade, nil, "Info")
 		end
 
 		if (Settings.Item or Settings.Attachments) and not Dead then
 			local Item = HeldItem(Entry, Now, Settings.Attachments)
 			if Item then
-				Add("Item", Item, ItemColor, Fade)
+				AddLine(Layout.Item, Item, ItemColor, Fade, nil, "Info")
 			end
 		end
 
 		if not Dead and (Settings.Flags or Warned) then
-			local Column = {}
+			local Size = math.max(Kit.TextSize - 3, 11)
 			if Warned then
-				table.insert(Column, { "AIMING AT YOU", Settings.WarnColor })
+				AddLine(Layout.Flags, "AIMING AT YOU", Settings.WarnColor, Fade, Size, "Flag")
 			end
 			if Settings.Flags then
-				AddFlags(Entry, Now, Column)
-			end
-
-			local Size = math.max(Kit.TextSize - 3, 11)
-			for _, Flag in Column do
-				Add("Flags", Flag[1], Flag[2], Fade, Size)
+				AddFlags(Entry, Now, Layout.Flags, Fade, Size)
 			end
 		end
 
-		for Side, Lines in Sides do
-			Kit.Side(Side, Lines, Left, Top, Right, Bottom, Clear[Side])
+		for Side, List in Sides do
+			if #List > 0 then
+				Kit.Side(Side, List, Left, Top, Right, Bottom, Clear[Side])
+			end
 		end
 	end
 

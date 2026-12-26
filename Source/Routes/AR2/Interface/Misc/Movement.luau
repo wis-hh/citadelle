@@ -13,17 +13,17 @@ return function(self)
 
 		Section:Toggle({ Name = "Always Sprint", Default = false, KeybindName = "Always Sprint", Tooltip = "Sprints whenever you move, unless you are crouching or aiming.", Warning = true, Flag = "Misc/Actions/AlwaysSprint" })
 		Section:Toggle({ Name = "Shoot While Sprinting", Default = false, Tooltip = "Using a weapon no longer stops your sprint.", Warning = true, Flag = "Misc/Actions/ShootSprint" })
-		Section:Toggle({ Name = "Aim While Sprinting", Default = false, Tooltip = "Aiming keeps sprint speed, if you were sprinting or hold the sprint key. The server may check the speed.", Warning = true, Flag = "Misc/Actions/AimSprint" })
+		Section:Toggle({ Name = "Aim While Sprinting", Default = false, Tooltip = "Aiming keeps sprint speed, if you were sprinting or hold the sprint key. The server may check the speed.", Warning = true, Needs = "Hooks", Flag = "Misc/Actions/AimSprint" })
 		Section:Toggle({ Name = "Aim While Jumping", Default = false, Tooltip = "Jumping and falling no longer take you out of aim. The server may notice aiming in the air.", Warning = true, Flag = "Misc/Actions/JumpAim" })
-		Section:Toggle({ Name = "Instant Aim", Default = false, Tooltip = "The gun and the view snap into aim. Applies to a weapon from the moment you hold it with this on.", Flag = "Misc/Actions/InstantAim" })
+		Section:Toggle({ Name = "Instant Aim", Default = false, Tooltip = "The gun and the view snap into aim. Applies to a weapon from the moment you hold it with this on.", Needs = "Readonly", Flag = "Misc/Actions/InstantAim" })
 	end
 
 	--@ limits
 	do
 		local Section = Tab:Section({ Name = "No Limits", Icon = "gear", Side = 1 })
 
-		Section:Toggle({ Name = "No Stagger", Default = false, Tooltip = "Being staggered no longer stops you.", Warning = true, Flag = "Misc/Actions/NoStagger" })
-		Section:Toggle({ Name = "No Fall Stun", Default = false, Tooltip = "No landing animation, so no stop after a long drop. Fall damage is unchanged.", Warning = true, Flag = "Misc/Actions/NoFallStun" })
+		Section:Toggle({ Name = "No Stagger", Default = false, Tooltip = "Being staggered no longer stops you.", Warning = true, Needs = "Hooks", Flag = "Misc/Actions/NoStagger" })
+		Section:Toggle({ Name = "No Fall Stun", Default = false, Tooltip = "No landing animation, so no stop after a long drop. Fall damage is unchanged.", Warning = true, Needs = "Hooks", Flag = "Misc/Actions/NoFallStun" })
 		Section:Toggle({ Name = "Bunny Hop", Default = false, KeybindName = "Bunny Hop", Tooltip = "Hold jump to keep jumping, with no pause between jumps. The server may count them.", Warning = true, Flag = "Misc/Actions/BunnyHop" })
 		Section:Toggle({ Name = "No Jump Cooldown", Default = false, Tooltip = "No pause between jumps, also not the longer one in a fight. The server may count them.", Warning = true, Flag = "Misc/Actions/NoJumpCooldown" })
 		Section:Toggle({ Name = "Inventory Move", Default = false, Tooltip = "Walk, sprint and jump with the inventory open. The server may notice movement while a menu is up.", Warning = true, Flag = "Misc/Actions/InventoryMove" })
@@ -59,7 +59,7 @@ return function(self)
 
 	--@ spin bot
 	do
-		local Section = Tab:Section({ Name = "Spin Bot", Icon = "reset", Side = 2 })
+		local Section = Tab:Section({ Name = "Spin Bot", Icon = "reset", Side = 2, Needs = "Hooks" })
 
 		local Spin = Section:Toggle({
 			Name = "Spin Bot",
@@ -89,7 +89,7 @@ return function(self)
 
 	--@ teleport
 	do
-		local Section = Teleport:Section({ Name = "To Player", Icon = "globe", Side = 1 })
+		local Section = Teleport:Section({ Name = "To Player", Icon = "globe", Side = 1, Needs = "Upvalues" })
 
 		-- the list's own button: kill you, and take you to the selected player once you have respawned, with the game's
 		-- own teleport. A jump right after a spawn is the one the server does not fight. Asked about every time, as it kills.
@@ -117,7 +117,7 @@ return function(self)
 
 	--@ map teleport
 	do
-		local Section = Teleport:Section({ Name = "To Map Spot", Icon = "globe", Side = 1 })
+		local Section = Teleport:Section({ Name = "To Map Spot", Icon = "globe", Side = 1, Needs = "Upvalues" })
 
 		Section:Toggle({
 			Name = "Click Map Teleport",
@@ -130,7 +130,7 @@ return function(self)
 
 	--@ vehicle teleport
 	do
-		local Section = Teleport:Section({ Name = "To Vehicle", Icon = "globe", Side = 2 })
+		local Section = Teleport:Section({ Name = "To Vehicle", Icon = "globe", Side = 2, Needs = "Upvalues" })
 
 		local Names = {}
 		for _, Entry in (if Game.Teleport then Game.Teleport.Vehicles() else {}) do
@@ -235,7 +235,7 @@ return function(self)
 			Default = false,
 			Tooltip = "After you die and respawn, moves you back to where you died. The server may refuse a jump that far.",
 			Warning = true,
-			Flag = "Misc/Respawn/Enabled",
+			Needs = "Upvalues", Flag = "Misc/Respawn/Enabled",
 		})
 		Section:Slider({
 			Name = "Fall Height",

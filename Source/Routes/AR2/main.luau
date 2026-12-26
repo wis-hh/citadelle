@@ -1,4 +1,5 @@
 local Base = require("@core/Base")
+local Support = require("@core/Support")
 local Modules = require("./Modules")
 local LoadHooks = require("./Hooks")
 local Window = Base.Window
@@ -23,6 +24,22 @@ return function(self)
 	end
 
 	Base.AddSettings()
+
+	-- what was left out of the menu because this executor cannot run it goes, and is said once
+	Window:Prune()
+
+	local Lacking = {}
+	for _, Entry in {
+		{ "Hooks", "hookfunction" }, { "Upvalues", "debug upvalue functions" }, { "Readonly", "setreadonly" },
+		{ "Modules", "getloadedmodules" }, { "Draws", "drawing functions" },
+	} do
+		if not Support[Entry[1]] then
+			table.insert(Lacking, Entry[2])
+		end
+	end
+	if #Lacking > 0 then
+		Base.Notify({ Text = `Some options are hidden, your executor has no {table.concat(Lacking, ", ")}`, Icon = "info", Duration = 10 })
+	end
 
 	-- the rest loads without a part that fails (after a game update, say), and you are told that something is missing
 	local function Start(Name, Load)

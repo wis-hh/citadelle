@@ -13,7 +13,7 @@ return function(self)
 
 	--@ tracers
 	do
-		local Section = Tab:Section({ Name = "Bullet Tracers", Icon = "bullet", Side = 2 })
+		local Section = Tab:Section({ Name = "Bullet Tracers", Icon = "bullet", Side = 2, Needs = "Drawing" })
 
 		local Enabled = Section:Toggle({
 			Name = "Enabled",
@@ -140,19 +140,19 @@ return function(self)
 			Name = "Hit Notifications",
 			Default = false,
 			Tooltip = "Who you hit, the damage, their estimated health left and the distance.",
-			Flag = "Combat/Visuals/HitNotify",
+			Needs = "Upvalues", Flag = "Combat/Visuals/HitNotify",
 		})
 		Section:Toggle({
 			Name = "Rejected Shots",
 			Default = true,
 			Tooltip = "Tells you when a hit on a player got no answer from the server, so you know it did not count.",
-			Flag = "Combat/Visuals/RejectNotify",
+			Needs = { "Hooks", "Upvalues" }, Flag = "Combat/Visuals/RejectNotify",
 		})
 		Section:Toggle({
 			Name = "Shot Log",
 			Default = false,
 			Tooltip = "A panel of your last hits and rejected shots. Drag it while the menu is open.",
-			Flag = "Combat/Visuals/ShotLog",
+			Needs = "Upvalues", Flag = "Combat/Visuals/ShotLog",
 		})
 		-- made here, on the menu's own thread; Features/Combat/HitNotify.luau only adds to it
 		Base.ShotFeed = Base.Window:Feed({
@@ -180,13 +180,13 @@ return function(self)
 			Name = "Instant",
 			Default = true,
 			Tooltip = "Plays the moment your bullet lands, as soon as the game's own hit sound would. Off waits for the server to confirm the hit, which is later by your ping, but a hit the server rejects stays silent.",
-			Flag = "Combat/HitSound/Instant",
+			Needs = "Upvalues", Flag = "Combat/HitSound/Instant",
 		})
 		Section:Toggle({
 			Name = "Replace Game Sound",
 			Default = true,
 			Tooltip = "Silences the game's own hit sound so only yours plays.",
-			Flag = "Combat/HitSound/Replace",
+			Needs = "Hooks", Flag = "Combat/HitSound/Replace",
 		})
 
 		local Names = { table.unpack(Game.HitSounds.Names) }
@@ -260,7 +260,7 @@ return function(self)
 
 	--@ shape
 	do
-		local Section = Tab:Section({ Name = "Crosshair", Icon = "target", Side = 1 })
+		local Section = Tab:Section({ Name = "Crosshair", Icon = "target", Side = 1, Needs = "Draws" })
 
 		Enabled = Section:Toggle({
 			Name = "Enabled",
@@ -279,7 +279,7 @@ return function(self)
 			Tooltip = "Screen centre or your mouse.",
 			Flag = "Visuals/Crosshair/Position",
 		})
-		Settings:Toggle({ Name = "Hide Game Crosshair", Default = true, Tooltip = "Hides the game's own crosshair while yours is on.", Flag = "Visuals/Crosshair/HideGame" })
+		Settings:Toggle({ Name = "Hide Game Crosshair", Default = true, Tooltip = "Hides the game's own crosshair while yours is on.", Needs = "Hooks", Flag = "Visuals/Crosshair/HideGame" })
 		Settings:Toggle({ Name = "Outline", Default = true, Tooltip = "A dark border for any background.", Flag = "Visuals/Crosshair/Outline" })
 		Settings:Toggle({ Name = "Rainbow", Default = false, Tooltip = "Cycles colors instead of the swatch.", Flag = "Visuals/Crosshair/Rainbow" })
 
@@ -299,7 +299,7 @@ return function(self)
 
 	--@ motion
 	do
-		local Section = Tab:Section({ Name = "Crosshair Motion", Icon = "reset", Side = 1 })
+		local Section = Tab:Section({ Name = "Crosshair Motion", Icon = "reset", Side = 1, Needs = "Draws" })
 
 		local Rotation = Section:Dropdown({
 			Name = "Rotation",
@@ -329,13 +329,13 @@ return function(self)
 
 	--@ hit effects
 	do
-		local Section = Tab:Section({ Name = "Hit Marker", Icon = "check", Side = 1 })
+		local Section = Tab:Section({ Name = "Hit Marker", Icon = "check", Side = 1, Needs = "Draws" })
 
 		local Marker = Section:Toggle({
 			Name = "Hit Marker",
 			Default = true,
 			Color = Color3.fromRGB(255, 70, 70),
-			Tooltip = "Four small marks fly out when a bullet hits someone.",
+			Tooltip = "Four glowing marks snap out when a bullet hits someone.",
 			Flag = "Visuals/Crosshair/HitMarker",
 		})
 		Section:Toggle({ Name = "Flash On Hit", Default = true, Tooltip = "The crosshair takes the hit color for a moment.", Flag = "Visuals/Crosshair/Flash" })

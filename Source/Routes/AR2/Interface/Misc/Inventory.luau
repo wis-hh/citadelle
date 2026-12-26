@@ -39,13 +39,13 @@ return function(self)
 			Name = "Instant Interact",
 			Default = false,
 			Tooltip = "No hold time on interaction prompts. Containers in the inventory's list start searching with a click, with no need to hold, and keep searching if you let go. The server times the search itself, so it can still take a moment.",
-			Flag = "Misc/InstantUse",
+			Needs = "Hooks", Flag = "Misc/InstantUse",
 		})
 		Section:Toggle({
 			Name = "Auto Search",
 			Default = false,
 			Tooltip = "Starts searching each container in the inventory's list by itself while the inventory is open, one after another. Needs Instant Interact on.",
-			Flag = "Misc/Interact/AutoSearch",
+			Needs = { "Hooks", "Modules" }, Flag = "Misc/Interact/AutoSearch",
 		})
 
 		Section:Toggle({ Name = "Interact Through Walls", Default = false, Tooltip = "Prompts stay available behind walls.", Flag = "Misc/Interact/Walls" })

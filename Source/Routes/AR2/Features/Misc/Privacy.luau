@@ -44,6 +44,11 @@ return function()
 
 	-- a whole name only, so a short name is not cut out of the middle of another word
 	local function Swap(Text, Real, With)
+		-- most texts hold none of them (an ammo count), and this is asked on every change of every watched one
+		if not string.find(Text, Real, 1, true) then
+			return Text
+		end
+
 		local Pieces = {}
 		local Kept = 1
 		local From = 1
@@ -167,9 +172,8 @@ return function()
 			end
 		end
 
-		Entry.Changed = Object:GetPropertyChangedSignal(Property):Connect(function()
-			Entry.Look()
-		end)
+		-- the signal passes nothing, so Look takes it as it is
+		Entry.Changed = Object:GetPropertyChangedSignal(Property):Connect(Entry.Look)
 		Entry.Destroying = Object.Destroying:Connect(function()
 			Entry.Changed:Disconnect()
 			Entry.Destroying:Disconnect()
@@ -203,23 +207,36 @@ return function()
 		table.clear(Store)
 	end
 
+	-- one filter for each kind of text and one for pictures, not one made for every object
+	local Filters = {}
+	for _, Kind in { "Menu", "Roblox", "Game" } do
+		Filters[Kind] = function(Text)
+			return Show(Text, Kind)
+		end
+	end
+
+	local function FilterImage(Image)
+		return if IsHiddenAvatar(Image) then "" else Image
+	end
+
+	local function Sort(Object, Root)
+		-- read once: this runs for every object any interface gains, and none of these classes has a subclass
+		local Class = Object.ClassName
+
+		-- a box nobody can type in is a label that can be copied from: the home menu writes the server's name in one
+		if Class == "TextLabel" or Class == "TextButton" or (Class == "TextBox" and not Object.TextEditable) then
+			local Menu = Base.Window.Screen
+			local Kind = if Menu and Object:IsDescendantOf(Menu) then "Menu" elseif Root == CoreGui then "Roblox" else "Game"
+
+			Watch(Texts, Object, "Text", Filters[Kind])
+		elseif (Want.Avatar or Want.Faces) and (Class == "ImageLabel" or Class == "ImageButton") then
+			Watch(Images, Object, "Image", FilterImage)
+		end
+	end
+
 	local function Consider(Object, Root)
 		-- some of Roblox's own objects refuse to be read
-		pcall(function()
-			-- a box nobody can type in is a label that can be copied from: the home menu writes the server's name in one
-			if Object:IsA("TextLabel") or Object:IsA("TextButton") or (Object:IsA("TextBox") and not Object.TextEditable) then
-				local Menu = Base.Window.Screen
-				local Kind = if Menu and Object:IsDescendantOf(Menu) then "Menu" elseif Root == CoreGui then "Roblox" else "Game"
-
-				Watch(Texts, Object, "Text", function(Text)
-					return Show(Text, Kind)
-				end)
-			elseif (Want.Avatar or Want.Faces) and (Object:IsA("ImageLabel") or Object:IsA("ImageButton")) then
-				Watch(Images, Object, "Image", function(Image)
-					return if IsHiddenAvatar(Image) then "" else Image
-				end)
-			end
-		end)
+		pcall(Sort, Object, Root)
 	end
 
 	-- the interface is thousands of objects: a slice a frame, so switching this on does not hitch

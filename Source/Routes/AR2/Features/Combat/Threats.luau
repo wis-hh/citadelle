@@ -1,6 +1,7 @@
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local Base = require("@core/Base")
+local Support = require("@core/Support")
 local Tracker = require("@core/Tracker")
 local Targeting = require("@core/Targeting")
 local Game = require("@routes/AR2/Game")
@@ -25,7 +26,7 @@ local LongFall = 0.7 -- seconds of falling that end a reload (Abstracts/ItemInit
 return function(self)
 	local Handlers
 
-	for _, Value in debug.getupvalues(Game.Libraries.Network.Add) do
+	for _, Value in Support.GetUpvalues(Game.Libraries.Network.Add) do
 		if type(Value) == "table" and rawget(Value, "Replicate Shot") then
 			Handlers = Value
 			break

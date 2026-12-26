@@ -25,17 +25,17 @@ return function(self)
 			KeybindMode = "Hold",
 			KeybindName = "Zoom",
 			Tooltip = "Zooms the view in. Click the box beside it to give it a key: it zooms while you hold the key. Right click the box to make the key switch it on and off instead.",
-			Flag = "World/Zoom/Enabled",
+			Needs = "Hooks", Flag = "World/Zoom/Enabled",
 		})
-		Section:Slider({ Name = "Zoom Level", Min = 1.5, Max = 10, Default = 3, Decimals = 1, Suffix = "x", Tooltip = "How much closer things look. 3x shows a third as much of the view.", Flag = "World/Zoom/Amount" })
+		Section:Slider({ Name = "Zoom Level", Min = 1.5, Max = 10, Default = 3, Decimals = 1, Suffix = "x", Tooltip = "How much closer things look. 3x shows a third as much of the view.", Needs = "Hooks", Flag = "World/Zoom/Amount" })
 
-		Section:Segmented({ Name = "Zoom Transition", Options = { "Smooth", "Instant" }, Default = "Smooth", Tooltip = "Smooth eases in and out over about half a second. Instant jumps straight there.", Flag = "World/Zoom/Transition" })
+		Section:Segmented({ Name = "Zoom Transition", Options = { "Smooth", "Instant" }, Default = "Smooth", Tooltip = "Smooth eases in and out over about half a second. Instant jumps straight there.", Needs = "Hooks", Flag = "World/Zoom/Transition" })
 		Section:Toggle({
 			Name = "Third Person Lock",
 			Default = false,
 			KeybindName = "Third Person",
 			Tooltip = "Keeps the camera out of first person, aiming included. Scopes still zoom in. The game still reports that you are out of first person, which Hardcore servers may notice.",
-			Flag = "Misc/ThirdPerson",
+			Needs = "Upvalues", Flag = "Misc/ThirdPerson",
 		})
 	end
 
@@ -43,9 +43,9 @@ return function(self)
 	do
 		local Section = Tab:Section({ Name = "Removals", Icon = "layout", Side = 1 })
 
-		Section:Toggle({ Name = "No Camera Shake", Default = false, Tooltip = "Removes the flinch from nearby shots and the jump and landing bob.", Flag = "World/NoShake" })
+		Section:Toggle({ Name = "No Camera Shake", Default = false, Tooltip = "Removes the flinch from nearby shots and the jump and landing bob.", Needs = "Upvalues", Flag = "World/NoShake" })
 
-		Section:Toggle({ Name = "No Flinch", Default = false, Tooltip = "Your view and arms no longer jolt from hits and nearby shots.", Flag = "Misc/Actions/NoFlinch" })
+		Section:Toggle({ Name = "No Flinch", Default = false, Tooltip = "Your view and arms no longer jolt from hits and nearby shots.", Needs = "Hooks", Flag = "Misc/Actions/NoFlinch" })
 
 		Section:Toggle({ Name = "No Blur", Default = false, Tooltip = "Removes the damage, menu and radial menu blur.", Flag = "World/NoBlur" })
 		Section:Toggle({ Name = "No Bloom", Default = false, Tooltip = "Removes the glow around bright lights.", Flag = "World/NoBloom" })

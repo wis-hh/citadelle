@@ -82,8 +82,7 @@ local function JaggedPoints(From, To, Segments, Spread)
 end
 
 --@ a world space segment on screen, cut off at the camera so lines behind you do not flip across the screen
-local function Project(Camera, From, To)
-	local Position, Forward = Camera.CFrame.Position, Camera.CFrame.LookVector
+local function Project(Camera, Position, Forward, From, To)
 	local DepthFrom = (From - Position):Dot(Forward)
 	local DepthTo = (To - Position):Dot(Forward)
 
@@ -107,6 +106,24 @@ return function(self)
 	local Raycasting = Game.Libraries.Raycasting
 
 	local Active = {}
+
+	-- what each line and circle was last given: most of a tracer is the same from one frame to the next, and every
+	-- write to a drawing object costs
+	local Shown = {}
+	local function Put(Object, Key, Value)
+		local Last = Shown[Object]
+		if not Last then
+			Last = {}
+			Shown[Object] = Last
+		end
+		if Last[Key] ~= Value then
+			Last[Key] = Value
+			Object[Key] = Value
+		end
+	end
+
+	-- where the camera is and which way it looks, read once a frame
+	local Eye, Ahead
 
 	local Textures = {}
 	for Index = 1, Variants do
@@ -139,6 +156,7 @@ return function(self)
 
 	local function Remove(Tracer)
 		for _, Object in Tracer.Objects do
+			Shown[Object] = nil
 			pcall(function()
 				Object:Remove()
 			end)
@@ -156,13 +174,16 @@ return function(self)
 
 	-- draws a world space segment with one line, hiding it when it is behind the camera
 	local function Place(Camera, Object, From, To, Color, Opacity)
-		local A, B = Project(Camera, From, To)
+		local A, B = Project(Camera, Eye, Ahead, From, To)
 
 		if A then
-			Object.From, Object.To = A, B
-			Object.Color, Object.Transparency, Object.Visible = Color, Opacity, true
+			Put(Object, "From", A)
+			Put(Object, "To", B)
+			Put(Object, "Color", Color)
+			Put(Object, "Transparency", Opacity)
+			Put(Object, "Visible", true)
 		else
-			Object.Visible = false
+			Put(Object, "Visible", false)
 		end
 	end
 
@@ -200,7 +221,7 @@ return function(self)
 	local function Hide(Lines, First, Last)
 		for Index = First, Last do
 			if Lines[Index] then
-				Lines[Index].Visible = false
+				Put(Lines[Index], "Visible", false)
 			end
 		end
 	end
@@ -355,7 +376,8 @@ return function(self)
 			Build = function(Tracer, Thickness)
 				local Width = Thickness * PictureStuds
 				local Beam = NewBeam(Tracer, Width, Width)
-				Beam.Texture = Base.Icons[Picture.Icon]
+				-- no picture where the executor cannot load one, the beam is then plain
+				Beam.Texture = Base.Icons[Picture.Icon] or ""
 				Beam.TextureMode = Enum.TextureMode.Wrap
 				Beam.TextureLength = Width * TextureAspect
 				-- in pictures a second, 2 at the default Motion Speed before the style's own factor
@@ -523,6 +545,10 @@ return function(self)
 		local Toggle = States["Combat/Tracers/Enabled"]
 		local Now = os.clock()
 
+		if Active[1] then
+			Eye, Ahead = Camera.CFrame.Position, Camera.CFrame.LookVector
+		end
+
 		for Index = #Active, 1, -1 do
 			local Tracer = Active[Index]
 			local Age = Now - Tracer.Born
@@ -602,7 +628,7 @@ return function(self)
 								Opacity
 							)
 						else
-							Object.Visible = false
+							Put(Object, "Visible", false)
 						end
 					end
 				end
@@ -624,7 +650,7 @@ return function(self)
 							Opacity * (1 - (Part - 1) / TrailParts)
 						)
 					else
-						Object.Visible = false
+						Put(Object, "Visible", false)
 					end
 				end
 			else
@@ -634,10 +660,10 @@ return function(self)
 			if Tracer.Marker then
 				local Point = Camera:WorldToViewportPoint(Tracer.To)
 
-				Tracer.Marker.Visible = Point.Z > 0
-				Tracer.Marker.Position = Vector2.new(Point.X, Point.Y)
-				Tracer.Marker.Color = Color
-				Tracer.Marker.Transparency = Opacity
+				Put(Tracer.Marker, "Visible", Point.Z > 0)
+				Put(Tracer.Marker, "Position", Vector2.new(Point.X, Point.Y))
+				Put(Tracer.Marker, "Color", Color)
+				Put(Tracer.Marker, "Transparency", Opacity)
 			end
 		end
 	end))

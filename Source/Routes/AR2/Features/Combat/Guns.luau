@@ -3,6 +3,7 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local GuiService = game:GetService("GuiService")
 local Base = require("@core/Base")
+local Support = require("@core/Support")
 local Tracker = require("@core/Tracker")
 local Game = require("@routes/AR2/Game")
 local States = Base.Flags
@@ -1071,7 +1072,7 @@ return function(self)
 	local Taken = {}
 
 	local function GetRegistry()
-		for _, Value in debug.getupvalues(Game.Libraries.Entities.Find) do
+		for _, Value in Support.GetUpvalues(Game.Libraries.Entities.Find) do
 			if type(Value) == "table" then
 				return Value
 			end

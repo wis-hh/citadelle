@@ -2,6 +2,7 @@ local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local Base = require("@core/Base")
+local Support = require("@core/Support")
 local Tracker = require("@core/Tracker")
 local Game = require("@routes/AR2/Game")
 local States = Base.Flags
@@ -27,7 +28,7 @@ return function(self)
 	-- and there is no way to see from the client how far it allows a move.
 	local Handlers
 
-	for _, Value in debug.getupvalues(Game.Libraries.Network.Add) do
+	for _, Value in Support.GetUpvalues(Game.Libraries.Network.Add) do
 		if type(Value) == "table" and rawget(Value, "Teleport Sequence") then
 			Handlers = Value
 			break

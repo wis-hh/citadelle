@@ -12,7 +12,7 @@ return function(self)
 
 	--@ loot esp
 	do
-		local Section = Tab:Section({ Name = "Loot ESP", Icon = "search", Side = 1 })
+		local Section = Tab:Section({ Name = "Loot ESP", Icon = "search", Side = 1, Needs = "Draws" })
 
 		local Enabled = Section:Toggle({
 			Name = "Enabled",

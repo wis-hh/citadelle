@@ -17,7 +17,7 @@ return function(self)
 			Default = false,
 			KeybindName = "Player ESP",
 			Tooltip = "Draws information over other players.",
-			Flag = "Visuals/Players/Enabled",
+			Needs = "Draws", Flag = "Visuals/Players/Enabled",
 		})
 
 		local Boxes = Section:Toggle({
@@ -25,7 +25,7 @@ return function(self)
 			Default = false,
 			Color = Color3.fromRGB(255, 255, 255),
 			Tooltip = "A box fitted to the body from every angle.",
-			Flag = "Visuals/Players/Boxes",
+			Needs = "Draws", Flag = "Visuals/Players/Boxes",
 		})
 		Boxes:Settings():Segmented({
 			Name = "Box Style",
@@ -34,14 +34,14 @@ return function(self)
 			Tooltip = "The whole box or its corners.",
 			Flag = "Visuals/Players/BoxStyle",
 		})
-		Boxes:Settings():Toggle({ Name = "Fill", Default = true, Tooltip = "A see-through wash of the box color inside it.", Flag = "Visuals/Players/BoxFill" })
+		Boxes:Settings():Toggle({ Name = "Fill", Default = true, Tooltip = "A see-through wash of the box color inside it, deeper towards the feet.", Flag = "Visuals/Players/BoxFill" })
 
 		local Names = Section:Toggle({
 			Name = "Names",
 			Default = false,
 			Color = Color3.fromRGB(255, 255, 255),
 			Tooltip = "The player's name above the box.",
-			Flag = "Visuals/Players/Names",
+			Needs = "Draws", Flag = "Visuals/Players/Names",
 		})
 		Names:Settings():Segmented({
 			Name = "Name Source",
@@ -56,21 +56,21 @@ return function(self)
 			Default = false,
 			Color = Color3.fromRGB(255, 255, 255),
 			Tooltip = "Lines through the joints, following every animation.",
-			Flag = "Visuals/Players/Skeleton",
+			Needs = "Draws", Flag = "Visuals/Players/Skeleton",
 		})
 		Section:Toggle({
 			Name = "Visible Color",
 			Default = false,
 			Color = Color3.fromRGB(90, 220, 120),
 			Tooltip = "Boxes and skeletons of enemies you have line of sight to use this color.",
-			Flag = "Visuals/Players/Visible",
+			Needs = "Draws", Flag = "Visuals/Players/Visible",
 		})
 		Section:Chips({
 			Name = "Info Lines",
 			Options = { "Distance", "Held Item", "Attachments", "Health Bar" },
 			Default = {},
 			Multi = true,
-			Flag = "Visuals/Players/Info",
+			Needs = "Draws", Flag = "Visuals/Players/Info",
 			Tooltip = "Attachments names the sight, barrel and underbarrel parts on their gun. Health Bar is exact for your squad. Others are estimated from the damage you dealt, as the server sends only squad health.",
 		})
 
@@ -80,44 +80,44 @@ return function(self)
 			Default = false,
 			Color = Color3.fromRGB(255, 255, 255),
 			Tooltip = "A circle on each head.",
-			Flag = "Visuals/Players/HeadDot",
+			Needs = "Draws", Flag = "Visuals/Players/HeadDot",
 		})
 		Section:Toggle({
 			Name = "View Direction",
 			Default = false,
 			Color = Color3.fromRGB(255, 255, 255),
 			Tooltip = "A line where each player is looking.",
-			Flag = "Visuals/Players/Look",
+			Needs = "Draws", Flag = "Visuals/Players/Look",
 		})
 		Section:Toggle({
 			Name = "Off-screen Arrows",
 			Default = false,
 			Color = Color3.fromRGB(255, 255, 255),
 			Tooltip = "Arrows around the screen centre pointing at players you can't see.",
-			Flag = "Visuals/Players/Arrows",
+			Needs = "Draws", Flag = "Visuals/Players/Arrows",
 		})
 		Section:Toggle({
 			Name = "Flags",
 			Default = false,
 			Tooltip = "Words beside the box: reloading, aiming, crouching, running, swimming, climbing, sitting, flashlight, binoculars and inventory (they have it open, looting or not).",
-			Flag = "Visuals/Players/Flags",
+			Needs = "Draws", Flag = "Visuals/Players/Flags",
 		})
 		Section:Toggle({
 			Name = "Aim Warning",
 			Default = false,
 			Color = Color3.fromRGB(255, 40, 40),
 			Tooltip = "Marks an enemy who is zoomed in and looking at you, on their box, skeleton and arrow.",
-			Flag = "Visuals/Players/AimWarning",
+			Needs = "Draws", Flag = "Visuals/Players/AimWarning",
 		})
 		Section:Toggle({
 			Name = "Snaplines",
 			Default = false,
 			Color = Color3.fromRGB(255, 255, 255),
 			Tooltip = "A line from the bottom of the screen to each player on it.",
-			Flag = "Visuals/Players/Snaplines",
+			Needs = "Draws", Flag = "Visuals/Players/Snaplines",
 		})
 
-		Section:Toggle({ Name = "Mark Killer", Default = false, Color = Color3.fromRGB(255, 80, 80), Tooltip = "Puts YOUR KILLER over whoever killed you last, when they are on your screen.", Flag = "Visuals/Players/Killer" })
+		Section:Toggle({ Name = "Mark Killer", Default = false, Color = Color3.fromRGB(255, 80, 80), Tooltip = "Puts YOUR KILLER over whoever killed you last, when they are on your screen.", Needs = { "Upvalues", "Drawing" }, Flag = "Visuals/Players/Killer" })
 
 		Section:Toggle({ Name = "Players On Map", Default = false, Tooltip = "Every player your game has loaded gets a marker with their name on the map. The markers are the game's own.", Flag = "Visuals/Players/Map" })
 	end
@@ -169,6 +169,15 @@ return function(self)
 	do
 		local Section = Tab:Section({ Name = "Style", Icon = "file", Side = 1 })
 
+		local Screen = Section:Toggle({
+			Name = "ScreenGui ESP",
+			Default = false,
+			Warning = "ScreenGui ESP can cost a lot more FPS.",
+			Tooltip = "Draws every ESP (players, zombies, loot, vehicles) with Roblox interface objects: the CS:GO look with glows, gradients and animations. It is much heavier than the normal ESP, most of all with many players or zombies.",
+			Needs = "Draws", Flag = "Visuals/Players/ScreenGui",
+		})
+		Screen:Settings():Toggle({ Name = "Animations", Default = true, Tooltip = "The light round each box, the draining health bar, the damage numbers, the flash on a hit and the fade in.", Flag = "Visuals/Players/GuiAnimations" })
+
 		Section:Segmented({
 			Name = "Font",
 			Options = { "UI", "System", "Plex", "Mono" },
@@ -184,7 +193,8 @@ return function(self)
 			Tooltip = "Size of every ESP label.",
 			Flag = "Visuals/Players/TextSize",
 		})
-		Section:Toggle({ Name = "Outline", Default = true, Tooltip = "A dark edge so text reads on any background.", Flag = "Visuals/Players/TextOutline" })
+		Section:Toggle({ Name = "Outline", Default = true, Tooltip = "A dark edge so text, skeletons and head circles read on any background.", Flag = "Visuals/Players/TextOutline" })
+		Section:Toggle({ Name = "Glow", Default = true, Tooltip = "A soft halo round boxes, off screen arrows and loot marks. Off costs a little less.", Flag = "Visuals/Players/Glow" })
 		Section:Toggle({ Name = "Distance Fade", Default = true, Tooltip = "Things far away are drawn fainter.", Flag = "Visuals/Players/Fade" })
 	end
 
@@ -203,7 +213,7 @@ return function(self)
 				Name = Part("Names"), Info = Part("Info"), Skeleton = Part("Skeleton"), HeadDot = Part("HeadDot"),
 				Look = Part("Look"), Snapline = Part("Snaplines"), Arrow = Part("Arrows"), Flags = Part("Flags"),
 				Warning = Part("AimWarning"), Visible = Part("Visible"), SquadColor = Part("SquadColor"),
-				Font = Part("Font"), TextSize = Part("TextSize"), Outline = Part("TextOutline"),
+				Font = Part("Font"), TextSize = Part("TextSize"), Outline = Part("TextOutline"), Glow = Part("Glow"),
 			},
 		})
 

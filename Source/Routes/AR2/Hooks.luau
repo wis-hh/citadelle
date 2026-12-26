@@ -1,4 +1,5 @@
 local Base = require("@core/Base")
+local Support = require("@core/Support")
 local Targeting = require("@core/Targeting")
 local Hooks = require("@core/Hooks")
 local Ballistics = require("@core/Ballistics")
@@ -94,7 +95,7 @@ return function(self)
 	-- These are set up before the Fire hook: once Bullets.Fire is hooked its upvalues are the hook's, not the game's.
 	local NoSpreadShot = nil -- only while a shot is being fired with No Spread on: { Pellets, Direction once solved }
 
-	do
+	if Support.Upvalues then
 		local AngleIndex = Hooks.FetchUpvalue(Bullets.Fire, "getSpredAngle") or 3
 		local VectorIndex = Hooks.FetchUpvalue(Bullets.Fire, "getSpreadVector") or 5
 		local GetSpreadAngle = debug.getupvalue(Bullets.Fire, AngleIndex)
@@ -271,11 +272,16 @@ return function(self)
 
 		for Head, Real in Game.HitboxRealSizes do
 			local Local = Head.CFrame:PointToObjectSpace(Position)
+
+			-- the point first: this runs over every enlarged head for every pellet, and only the one it was taken on needs
+			-- its size looked up
+			if (Local - Impact).Magnitude >= 0.05 then
+				continue
+			end
+
 			local Half = Head.Size / 2
 
-			if (Local - Impact).Magnitude < 0.05 and math.abs(Local.X) <= Half.X + 3
-				and math.abs(Local.Y) <= Half.Y + 3 and math.abs(Local.Z) <= Half.Z + 3
-			then
+			if math.abs(Local.X) <= Half.X + 3 and math.abs(Local.Y) <= Half.Y + 3 and math.abs(Local.Z) <= Half.Z + 3 then
 				local Inner = Real / 2 * 0.9
 				local Clamped = Vector3.new(
 					math.clamp(Impact.X, -Inner.X, Inner.X),
@@ -295,7 +301,7 @@ return function(self)
 		end
 	end
 
-	do
+	if Support.Upvalues then
 		local CastIndex = Hooks.FetchUpvalue(Bullets.Fire, "castLocalBullet") or 6
 		local CastLocalBullet = debug.getupvalue(Bullets.Fire, CastIndex)
 		local ServiceIndex
@@ -338,18 +344,52 @@ return function(self)
 			InstantHit = true
 
 			-- the whole flight runs inside one frame, so the game's bullet streak is made and removed without ever being drawn:
-			-- moving it along every step of every pellet is work for nothing
-			local TracerIndex = Hooks.FetchUpvalue(CastLocalBullet, "updateTracer")
-			if TracerIndex then
-				local UpdateTracer = debug.getupvalue(CastLocalBullet, TracerIndex)
+			-- making it (two beams and four attachments for every pellet), moving it along every step and destroying it again
+			-- is work for nothing. It is not left out, though: castLocalBullet only lets a bullet that has a streak ricochet,
+			-- so it is handed this empty stand-in, which the other two then leave alone
+			local NoStreak = table.freeze({})
 
-				debug.setupvalue(CastLocalBullet, TracerIndex, function(...)
-					if not AtOnce() then
-						return UpdateTracer(...)
-					end
-				end)
+			-- swaps one of castLocalBullet's own functions (only its copy changes) for Make(the game's)
+			local function Replace(Name, Make): boolean
+				local Index = Hooks.FetchUpvalue(CastLocalBullet, Name)
+				if not Index then
+					return false
+				end
+
+				local Original = debug.getupvalue(CastLocalBullet, Index)
+				debug.setupvalue(CastLocalBullet, Index, Make(Original))
 				Base.OnCleanup(function()
-					pcall(debug.setupvalue, CastLocalBullet, TracerIndex, UpdateTracer)
+					pcall(debug.setupvalue, CastLocalBullet, Index, Original)
+				end)
+				return true
+			end
+
+			local Moves = Replace("updateTracer", function(UpdateTracer)
+				return function(Tracer, ...)
+					if Tracer ~= NoStreak and not AtOnce() then
+						return UpdateTracer(Tracer, ...)
+					end
+				end
+			end)
+
+			-- the stand-in is only handed out once both of those that would be given it know it
+			local Removes = Moves and Replace("destroyTracer", function(DestroyTracer)
+				return function(Tracer)
+					if Tracer ~= NoStreak then
+						return DestroyTracer(Tracer)
+					end
+				end
+			end)
+
+			if Removes then
+				Replace("getTracer", function(GetTracer)
+					return function(...)
+						if AtOnce() then
+							return NoStreak
+						end
+
+						return GetTracer(...)
+					end
 				end)
 			end
 
@@ -926,34 +966,36 @@ return function(self)
 
 		-- the loader takes the chunks it keeps from this one function (getChunkNames), asked with a radius around its
 		-- centre. The chunks around each kept body are added to the answer, so nothing around you is dropped for them
-		local Index = Hooks.FetchUpvalue(World.GetNearChunkNames, "getChunkNames") or 1
-		local Chunks
+		if Support.Upvalues and Support.Hooks then
+			local Index = Hooks.FetchUpvalue(World.GetNearChunkNames, "getChunkNames") or 1
+			local Chunks
 
-		Chunks = Hooks.new(debug.getupvalue(World.GetNearChunkNames, Index), function(Position, Radius, Size)
-			local Names = Chunks(Position, Radius, Size)
+			Chunks = Hooks.new(debug.getupvalue(World.GetNearChunkNames, Index), function(Position, Radius, Size)
+				local Names = Chunks(Position, Radius, Size)
 
-			if Size ~= nil or type(Names) ~= "table" or next(Kept) == nil then
-				return Names
-			end
+				if Size ~= nil or type(Names) ~= "table" or next(Kept) == nil then
+					return Names
+				end
 
-			local Have = {}
-			for _, Name in Names do
-				Have[Name] = true
-			end
+				local Have = {}
+				for _, Name in Names do
+					Have[Name] = true
+				end
 
-			for Model in Kept do
-				local Root = Model:FindFirstChild("HumanoidRootPart")
+				for Model in Kept do
+					local Root = Model:FindFirstChild("HumanoidRootPart")
 
-				for _, Name in (if Root then Chunks(Root.Position, 1) else {}) do
-					if not Have[Name] then
-						Have[Name] = true
-						table.insert(Names, Name)
+					for _, Name in (if Root then Chunks(Root.Position, 1) else {}) do
+						if not Have[Name] then
+							Have[Name] = true
+							table.insert(Names, Name)
+						end
 					end
 				end
-			end
 
-			return Names
-		end).Reference
+				return Names
+			end).Reference
+		end
 
 		-- the animators ask this whether a body is too far to be worth drawing and moving
 		local Settings = Game.Configs.Animators
@@ -961,6 +1003,9 @@ return function(self)
 
 		local function SetCanSleep(Value)
 			local Frozen = table.isfrozen(Settings)
+			if Frozen and not Support.Readonly then
+				return
+			end
 			if Frozen then
 				setreadonly(Settings, false)
 			end

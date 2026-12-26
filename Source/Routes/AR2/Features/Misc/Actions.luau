@@ -3,6 +3,7 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local Base = require("@core/Base")
+local Support = require("@core/Support")
 local Tracker = require("@core/Tracker")
 local Game = require("@routes/AR2/Game")
 local States = Base.Flags
@@ -388,6 +389,9 @@ return function(self)
 	-- item data is frozen (Configs/ItemData): opened for the write and frozen again
 	local function Retune(Handling, AimSpeed, CameraZoom)
 		local Frozen = table.isfrozen(Handling)
+		if Frozen and not Support.Readonly then
+			return
+		end
 		if Frozen then
 			setreadonly(Handling, false)
 		end

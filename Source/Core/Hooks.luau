@@ -1,4 +1,5 @@
 local Base = require("@core/Base")
+local Support = require("@core/Support")
 local Hooks = { Live = {} }
 Hooks.__index = Hooks
 
@@ -12,6 +13,12 @@ function Hooks.new(function_to_hook, hook)
 		Reference = nil,
 	}, Hooks)
 
+	-- without hookfunction nothing is replaced, and the game's function is the only one there is
+	if not Support.Hooks then
+		self.Reference = function_to_hook
+		return self
+	end
+
 	self:Enable()
 	return self
 end
@@ -21,11 +28,11 @@ function Hooks:IsActive()
 end
 
 function Hooks:Enable()
-	if self:IsActive() then
+	if self:IsActive() or not Support.Hooks then
 		return
 	end
 
-	if isfunctionhooked(self.Function) then
+	if typeof(isfunctionhooked) == "function" and isfunctionhooked(self.Function) then
 		restorefunction(self.Function)
 	end
 
@@ -39,7 +46,12 @@ function Hooks:Disable()
 	end
 
 	Hooks.Live[self.Function] = nil
-	restorefunction(self.Function)
+
+	if typeof(restorefunction) == "function" then
+		restorefunction(self.Function)
+	else
+		hookfunction(self.Function, self.Reference)
+	end
 end
 
 function Hooks.Cleanup()
@@ -67,6 +79,10 @@ end
 
 --@ finds the index of an upvalue that is a function with the given name
 function Hooks.FetchUpvalue(func, name)
+	if not Support.Upvalues then
+		return nil
+	end
+
 	for Index, Value in debug.getupvalues(func) do
 		if typeof(Value) == "function" and debug.getinfo(Value).name == name then
 			return Index

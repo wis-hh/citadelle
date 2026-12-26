@@ -29,7 +29,7 @@ return function(self)
 			Default = false,
 			Color = Color3.fromRGB(180, 140, 255),
 			Tooltip = "A box that turns with the vehicle.",
-			Flag = "Visuals/Vehicles/Boxes",
+			Needs = "Draws", Flag = "Visuals/Vehicles/Boxes",
 		})
 		Boxes:Settings():Segmented({
 			Name = "Box Style",
@@ -38,22 +38,22 @@ return function(self)
 			Tooltip = "The whole box or its corners.",
 			Flag = "Visuals/Vehicles/BoxStyle",
 		})
-		Boxes:Settings():Toggle({ Name = "Fill", Default = true, Tooltip = "A see-through wash of the box color inside it.", Flag = "Visuals/Vehicles/BoxFill" })
+		Boxes:Settings():Toggle({ Name = "Fill", Default = true, Tooltip = "A see-through wash of the box color inside it, deeper towards the feet.", Flag = "Visuals/Vehicles/BoxFill" })
 
 		Section:Toggle({
 			Name = "Names",
 			Default = false,
 			Color = Color3.fromRGB(180, 140, 255),
 			Tooltip = "The vehicle's name, like Humvee or Speed Boat.",
-			Flag = "Visuals/Vehicles/Names",
+			Needs = "Draws", Flag = "Visuals/Vehicles/Names",
 		})
-		Section:Toggle({ Name = "Distance", Default = false, Tooltip = "Studs from you, under the box.", Flag = "Visuals/Vehicles/Distance" })
+		Section:Toggle({ Name = "Distance", Default = false, Tooltip = "Studs from you, under the box.", Needs = "Draws", Flag = "Visuals/Vehicles/Distance" })
 		Section:Toggle({
 			Name = "Tracers",
 			Default = false,
 			Color = Color3.fromRGB(180, 140, 255),
 			Tooltip = "A line from the bottom of the screen to each vehicle.",
-			Flag = "Visuals/Vehicles/Tracers",
+			Needs = "Draws", Flag = "Visuals/Vehicles/Tracers",
 		})
 		Section:Toggle({
 			Name = "Highlight",
@@ -77,8 +77,8 @@ return function(self)
 	do
 		local Section = Tab:Section({ Name = "World Objects", Icon = "cube", Side = 1 })
 
-		Section:Toggle({ Name = "Deployables", Default = false, Color = Color3.fromRGB(255, 140, 90), Tooltip = "Tents, traps, barricades and storage.", Flag = "World/Deployables" })
-		Section:Toggle({ Name = "Corpses", Default = false, Color = Color3.fromRGB(200, 120, 255), Tooltip = "Marks bodies, within Max Distance on the Loot tab.", Flag = "World/Corpses" })
+		Section:Toggle({ Name = "Deployables", Default = false, Color = Color3.fromRGB(255, 140, 90), Tooltip = "Tents, traps, barricades and storage.", Needs = "Draws", Flag = "World/Deployables" })
+		Section:Toggle({ Name = "Corpses", Default = false, Color = Color3.fromRGB(200, 120, 255), Tooltip = "Marks bodies, within Max Distance on the Loot tab.", Needs = "Draws", Flag = "World/Corpses" })
 		Section:Toggle({ Name = "Reveal Map", Default = false, Tooltip = "Clears the fog on the map and shows every place name. Only does something on servers where the map has fog.", Flag = "World/RevealMap" })
 	end
 
@@ -86,8 +86,8 @@ return function(self)
 	do
 		local Section = Tab:Section({ Name = "Events", Icon = "globe", Side = 1 })
 
-		Section:Toggle({ Name = "Event Markers", Default = false, Color = Color3.fromRGB(255, 205, 80), Tooltip = "Each event's name and distance, where it is.", Flag = "World/Events/Markers" })
-		Section:Toggle({ Name = "Event List", Default = false, Tooltip = "A panel of the events and how far off they are. Drag it while the menu is open.", Flag = "World/Events/List" })
+		Section:Toggle({ Name = "Event Markers", Default = false, Color = Color3.fromRGB(255, 205, 80), Tooltip = "Each event's name and distance, where it is.", Needs = "Upvalues", Flag = "World/Events/Markers" })
+		Section:Toggle({ Name = "Event List", Default = false, Tooltip = "A panel of the events and how far off they are. Drag it while the menu is open.", Needs = "Upvalues", Flag = "World/Events/List" })
 
 		-- made here, on the menu's own thread; Features/Visuals/Loot.luau only fills it in
 		Base.EventCard = Base.Window:Card({
@@ -117,7 +117,7 @@ return function(self)
 		Section:Slider({ Name = "Strength", Min = 0, Max = 100, Default = 100, Suffix = "%", Tooltip = "How far from the game's own light toward yours. Lower keeps some of the night.", Flag = "World/Fullbright/Strength" })
 		Section:Toggle({ Name = "No Shadows", Default = false, Tooltip = "Turns off shadows everywhere.", Flag = "World/NoShadows" })
 
-		local Time = Section:Toggle({ Name = "Custom Time", Default = false, Tooltip = "Lights the world as it would be at this hour.", Flag = "World/CustomTime" })
+		local Time = Section:Toggle({ Name = "Custom Time", Default = false, Tooltip = "Lights the world as it would be at this hour.", Needs = "Upvalues", Flag = "World/CustomTime" })
 		Section:Slider({
 			Name = "Time of Day",
 			Min = 0,
@@ -126,7 +126,7 @@ return function(self)
 			Decimals = 1,
 			Suffix = "h",
 			Tooltip = "0 and 24 are midnight, 12 is noon.",
-			Flag = "World/TimeOfDay",
+			Needs = "Upvalues", Flag = "World/TimeOfDay",
 		})
 	end
 

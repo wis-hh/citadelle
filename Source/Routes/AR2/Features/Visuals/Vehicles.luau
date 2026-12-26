@@ -28,7 +28,7 @@ return function(self)
 	local Kit = Esp(States, Base.OnCleanup, 0)
 
 	if not Kit.Ready then
-		warn("[Citadelle] vehicle ESP: this executor has no DrawingImmediate, only the highlight will work")
+		warn("[Citadelle] vehicle ESP: this executor cannot draw, only the highlight will work")
 	end
 
 	--// Names, from the vehicle's own Config module, the same way the game's mouse-over text gets them
@@ -151,6 +151,8 @@ return function(self)
 
 	--// One vehicle
 	local function Draw(Model, Frame, Size, Distance, Settings)
+		Kit.Body(Model)
+
 		local Left, Top, Right, Bottom = FitBox(Frame, Size)
 		local Fade = Kit.Fade(Distance, Settings.MaxDistance)
 
@@ -176,7 +178,7 @@ return function(self)
 		end
 
 		if Settings.Tracers then
-			Kit.Line(Vector2.new(HalfW, HalfH * 2), Vector2.new(Middle, Bottom), Settings.TracerColor, Settings.TracerOpacity * Fade)
+			Kit.Snapline(Vector2.new(HalfW, HalfH * 2), Vector2.new(Middle, Bottom), Settings.TracerColor, Settings.TracerOpacity * Fade)
 		end
 
 		if Settings.Names then

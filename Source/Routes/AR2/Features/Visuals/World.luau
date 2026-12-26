@@ -1,6 +1,7 @@
 local RunService = game:GetService("RunService")
 local Lighting = game:GetService("Lighting")
 local Base = require("@core/Base")
+local Support = require("@core/Support")
 local Tracker = require("@core/Tracker")
 local Game = require("@routes/AR2/Game")
 local States = Base.Flags
@@ -497,7 +498,7 @@ return function(self)
 		if Camera.Step ~= AnglesOf then
 			AnglesOf, Angles = Camera.Step, nil
 
-			for _, Value in debug.getupvalues(Camera.Step) do
+			for _, Value in Support.GetUpvalues(Camera.Step) do
 				if type(Value) == "table" and type(rawget(Value, "Pitch")) == "number" and type(rawget(Value, "Yaw")) == "number" then
 					Angles = Value
 					break

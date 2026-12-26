@@ -2,6 +2,7 @@ local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local GuiService = game:GetService("GuiService")
 local Base = require("@core/Base")
+local Support = require("@core/Support")
 local Tracker = require("@core/Tracker")
 local Game = require("@routes/AR2/Game")
 local States = Base.Flags
@@ -343,7 +344,7 @@ return function(self)
 	end
 
 	local Handlers
-	for _, Value in debug.getupvalues(Game.Libraries.Network.Add) do
+	for _, Value in Support.GetUpvalues(Game.Libraries.Network.Add) do
 		if type(Value) == "table" and type(rawget(Value, "Load Character")) == "function" then
 			Handlers = Value
 			break

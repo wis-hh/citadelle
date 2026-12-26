@@ -3,6 +3,7 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local HttpService = game:GetService("HttpService")
 local Base = require("@core/Base")
+local Support = require("@core/Support")
 local Tracker = require("@core/Tracker")
 local Game = require("@routes/AR2/Game")
 local States = Base.Flags
@@ -300,7 +301,7 @@ return function(self)
 	do
 		local Handlers
 
-		for _, Value in debug.getupvalues(Game.Libraries.Network.Add) do
+		for _, Value in Support.GetUpvalues(Game.Libraries.Network.Add) do
 			if type(Value) == "table" and rawget(Value, "Replication Update") then
 				Handlers = Value
 				break

@@ -18,7 +18,7 @@ return function(self)
 			Default = false,
 			KeybindName = "Zombie ESP",
 			Tooltip = "Draws information over zombies.",
-			Flag = "Visuals/Zombies/Enabled",
+			Needs = "Draws", Flag = "Visuals/Zombies/Enabled",
 		})
 
 		local Boxes = Section:Toggle({
@@ -26,7 +26,7 @@ return function(self)
 			Default = false,
 			Color = Color3.fromRGB(255, 170, 60),
 			Tooltip = "A box fitted to the body from every angle.",
-			Flag = "Visuals/Zombies/Boxes",
+			Needs = "Draws", Flag = "Visuals/Zombies/Boxes",
 		})
 		Boxes:Settings():Segmented({
 			Name = "Box Style",
@@ -35,36 +35,36 @@ return function(self)
 			Tooltip = "The whole box or its corners.",
 			Flag = "Visuals/Zombies/BoxStyle",
 		})
-		Boxes:Settings():Toggle({ Name = "Fill", Default = true, Tooltip = "A see-through wash of the box color inside it.", Flag = "Visuals/Zombies/BoxFill" })
+		Boxes:Settings():Toggle({ Name = "Fill", Default = true, Tooltip = "A see-through wash of the box color inside it, deeper towards the feet.", Flag = "Visuals/Zombies/BoxFill" })
 
 		Section:Toggle({
 			Name = "Names",
 			Default = false,
 			Color = Color3.fromRGB(255, 170, 60),
 			Tooltip = "The name you learn by inspecting a zombie, \"Infected\" before that.",
-			Flag = "Visuals/Zombies/Names",
+			Needs = "Draws", Flag = "Visuals/Zombies/Names",
 		})
 		Section:Toggle({
 			Name = "Skeleton",
 			Default = false,
 			Color = Color3.fromRGB(255, 170, 60),
 			Tooltip = "Lines through the joints.",
-			Flag = "Visuals/Zombies/Skeleton",
+			Needs = "Draws", Flag = "Visuals/Zombies/Skeleton",
 		})
 
 		Section:Divider({ Text = "Info" })
-		Section:Toggle({ Name = "Distance", Default = false, Tooltip = "Studs from you.", Flag = "Visuals/Zombies/Distance" })
+		Section:Toggle({ Name = "Distance", Default = false, Tooltip = "Studs from you.", Needs = "Draws", Flag = "Visuals/Zombies/Distance" })
 		Section:Toggle({
 			Name = "Type",
 			Default = false,
 			Tooltip = "What kind of zombie it is, its Rare, Special, Legacy or Event tag, and whether it is buried.",
-			Flag = "Visuals/Zombies/Type",
+			Needs = "Draws", Flag = "Visuals/Zombies/Type",
 		})
 		Section:Toggle({
 			Name = "Chase Flag",
 			Default = false,
 			Tooltip = "CHASING beside a zombie that is attacking, ALERT beside one that is investigating.",
-			Flag = "Visuals/Zombies/Chase",
+			Needs = "Draws", Flag = "Visuals/Zombies/Chase",
 		})
 	end
 

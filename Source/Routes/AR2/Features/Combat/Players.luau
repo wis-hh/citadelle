@@ -1,6 +1,7 @@
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local Base = require("@core/Base")
+local Support = require("@core/Support")
 local Tracker = require("@core/Tracker")
 local Game = require("@routes/AR2/Game")
 local Targeting = require("@core/Targeting")
@@ -76,7 +77,7 @@ return function(self)
 		end)
 	end
 
-	do --@ target line
+	if Support.Drawing then --@ target line
 		local Line = Tracker.Drawing("Line", {
 			Visible = false,
 			Thickness = 1,
@@ -107,15 +108,15 @@ return function(self)
 
 			local Point, OnScreen = Camera:WorldToViewportPoint(Part.Position)
 
-			Line.From = From
-			Line.To = Vector2.new(Point.X, Point.Y)
+			Write(Line, Cache, "From", From)
+			Write(Line, Cache, "To", Vector2.new(Point.X, Point.Y))
 			Write(Line, Cache, "Color", Toggle.Color.Value)
 			Write(Line, Cache, "Transparency", 1 - Toggle.Color.Alpha)
 			Write(Line, Cache, "Visible", OnScreen)
 		end))
 	end
 
-	do --@ fov circle
+	if Support.Drawing then --@ fov circle
 		local Circle = Tracker.Drawing("Circle", {
 			Visible = States["Combat/Silent/FOV/Visible"].Value and States["Combat/Silent/FOV/Enabled"].Value,
 			Radius = States["Combat/Silent/FOV/Radius"].Value,
@@ -137,7 +138,8 @@ return function(self)
 				return
 			end
 
-			Circle.Position = UserInputService:GetMouseLocation()
+			-- with the mouse locked (first person) it stays where it is, and the circle is left alone
+			Write(Circle, Cache, "Position", UserInputService:GetMouseLocation())
 			Write(Circle, Cache, "Radius", States["Combat/Silent/FOV/Radius"].Value)
 			Write(Circle, Cache, "Color", States["Combat/Silent/FOV/Visible"].Color.Value)
 			Write(Circle, Cache, "Transparency", 1 - States["Combat/Silent/FOV/Visible"].Color.Alpha)

@@ -2,6 +2,7 @@ local HttpService = game:GetService("HttpService")
 local Base = require("@core/Base")
 local Game = require("@routes/AR2/Game")
 local Targeting = require("@core/Targeting")
+local Support = require("@core/Support")
 
 -- the player list's marks are kept on their own, so that loading a config never changes who is on the list
 local Marked = "Citadelle/players.json"
@@ -29,7 +30,7 @@ return function(self)
 
 	--@ main
 	do
-		local Section = RageTab:Section({ Name = "Main", Icon = "robot", Side = 1 })
+		local Section = RageTab:Section({ Name = "Main", Icon = "robot", Side = 1, Needs = "Hooks" })
 
 		local Enabled = Section:Toggle({
 			Name = "Enabled",
@@ -105,7 +106,7 @@ return function(self)
 			Name = "No Recoil",
 			Default = false,
 			Tooltip = "Removes the kick your gun and camera get when you fire.",
-			Flag = "Combat/Guns/NoRecoil",
+			Needs = "Hooks", Flag = "Combat/Guns/NoRecoil",
 		})
 
 		-- a partial cut, only meaningful while No Recoil is off
@@ -116,14 +117,14 @@ return function(self)
 			Default = 0,
 			Suffix = "%",
 			Tooltip = "Cuts the kick by this share instead of removing it.",
-			Flag = "Combat/Guns/RecoilReduction",
+			Needs = "Hooks", Flag = "Combat/Guns/RecoilReduction",
 		})
 
 		Section:Toggle({
 			Name = "No Spread",
 			Default = false,
 			Tooltip = "Bullets go where you aim, moving or not. Shotgun pellets still fan out.",
-			Flag = "Combat/Guns/NoSpread",
+			Needs = { "Hooks", "Upvalues" }, Flag = "Combat/Guns/NoSpread",
 		})
 
 		Section:Toggle({ Name = "No Sway", Default = false, Tooltip = "Holds the gun still: no bob from walking, no lag behind your mouse, no dip on crouching. This is where a scoped shot points. Recoil is its own option.", Flag = "Combat/Guns/NoSway" })
@@ -139,7 +140,7 @@ return function(self)
 			Name = "Always Suppressed",
 			Default = false,
 			Tooltip = "No tracer and a quieter sound on your screen.",
-			Flag = "Combat/Guns/Suppressed",
+			Needs = "Hooks", Flag = "Combat/Guns/Suppressed",
 		})
 	end
 
@@ -151,7 +152,7 @@ return function(self)
 			Name = "Wallbang",
 			Default = false,
 			Tooltip = "Shots go through walls when a player or zombie is behind them. Missed shots still hit walls. The server may reject hits through walls.",
-			Flag = "Combat/Guns/Wallbang",
+			Needs = "Hooks", Flag = "Combat/Guns/Wallbang",
 		})
 
 		Wallbang:Settings():Slider({
@@ -160,23 +161,23 @@ return function(self)
 			Max = 20,
 			Default = 8,
 			Tooltip = "The most walls one shot goes through. A path with more is left as a normal shot.",
-			Flag = "Combat/Guns/Wallbang/Max",
+			Needs = "Hooks", Flag = "Combat/Guns/Wallbang/Max",
 		})
 
 		local Manipulation = Section:Toggle({
 			Name = "Manipulation",
 			Default = false,
 			Tooltip = "When a shot is blocked, aims at a part or edge of the target that is not, and if need be starts it from around your head where the way is clear. Targets it can reach behind cover are picked too. The server may refuse it.",
-			Flag = "Combat/Guns/Manipulation",
+			Needs = "Hooks", Flag = "Combat/Guns/Manipulation",
 		})
 
-		Section:Slider({ Name = "Shift Distance", Min = 1.5, Max = 10.5, Default = 4.5, Decimals = 1, Suffix = "st", Flag = "Combat/Guns/ManipulationRange" })
+		Section:Slider({ Name = "Shift Distance", Min = 1.5, Max = 10.5, Default = 4.5, Decimals = 1, Suffix = "st", Needs = "Hooks", Flag = "Combat/Guns/ManipulationRange" })
 
 		local LoadTargets = Section:Toggle({
 			Name = "Load Far Targets",
 			Default = false,
 			Tooltip = "Shooting at someone far away builds the map around them and draws their character as if near, for a while. How often the server updates where they are is up to it.",
-			Flag = "Combat/Guns/LoadTargets",
+			Needs = { "Hooks", "Upvalues" }, Flag = "Combat/Guns/LoadTargets",
 		})
 
 		LoadTargets:Settings():Slider({
@@ -186,7 +187,7 @@ return function(self)
 			Default = 15,
 			Suffix = " s",
 			Tooltip = "How long after your last shot at them.",
-			Flag = "Combat/Guns/LoadTargets/Time",
+			Needs = { "Hooks", "Upvalues" }, Flag = "Combat/Guns/LoadTargets/Time",
 		})
 
 		Section:Toggle({
@@ -195,28 +196,28 @@ return function(self)
 			KeybindName = "Shoot From Inventory",
 			Tooltip = "Shoot a gun you carry without taking it out, while your hands hold no gun. The ragebot does it too, and Auto Reload reloads it where it is.",
 			Warning = true,
-			Flag = "Combat/Guns/FromInventory",
+			Needs = "Hooks", Flag = "Combat/Guns/FromInventory",
 		})
 
 		Section:Toggle({
 			Name = "Always Head",
 			Default = false,
 			Tooltip = "Shots on a player or zombie count as headshots.",
-			Flag = "Combat/Guns/AlwaysHead",
+			Needs = "Hooks", Flag = "Combat/Guns/AlwaysHead",
 		})
 
 		local Instant = Section:Toggle({
 			Name = "Instant Hit",
 			Default = false,
 			Tooltip = "Bullets land the moment you fire. The server is told about the hit after, see Match Travel Time.",
-			Flag = "Combat/Guns/InstantHit",
+			Needs = "Upvalues", Flag = "Combat/Guns/InstantHit",
 		})
 
 		local Match = Section:Toggle({
 			Name = "Match Travel Time",
 			Default = true,
 			Tooltip = "Holds the hit back from the server until the bullet would really have got there, so it does not arrive too fast. Damage numbers and the kill come that much later, the impact on your screen does not.",
-			Flag = "Combat/Guns/InstantDelay",
+			Needs = { "Hooks", "Upvalues" }, Flag = "Combat/Guns/InstantDelay",
 		})
 
 		Section:Slider({
@@ -226,7 +227,7 @@ return function(self)
 			Default = 100,
 			Suffix = "%",
 			Tooltip = "How much of the flight the hit is held for. The server may refuse a hit with too little.",
-			Flag = "Combat/Guns/InstantDelay/Share",
+			Needs = { "Hooks", "Upvalues" }, Flag = "Combat/Guns/InstantDelay/Share",
 		})
 	end
 
@@ -234,7 +235,7 @@ return function(self)
 	do
 		local Section = WeaponsTab:Section({ Name = "Reloading and Ammo", Icon = "cube", Side = 2 })
 
-		Section:Toggle({ Name = "Instant Reload", Default = false, Tooltip = "Finishes a reload straight away.", Flag = "Combat/Guns/InstantReload" })
+		Section:Toggle({ Name = "Instant Reload", Default = false, Tooltip = "Finishes a reload straight away.", Needs = "Hooks", Flag = "Combat/Guns/InstantReload" })
 
 		Section:Toggle({ Name = "Switch When Empty", Default = false, Tooltip = "When your gun runs dry, takes out your other primary or secondary that still has rounds, instead of reloading.", Flag = "Combat/Guns/AutoSwitch" })
 
@@ -267,13 +268,13 @@ return function(self)
 			Name = "Grab Ground Ammo",
 			Default = false,
 			Tooltip = "Picks up ammo within reach when you have room for it.",
-			Flag = "Combat/Guns/GrabAmmo",
+			Needs = "Upvalues", Flag = "Combat/Guns/GrabAmmo",
 		})
 	end
 
 	--@ hitbox expander
 	do
-		local Section = WeaponsTab:Section({ Name = "Hitbox Expander", Icon = "cube", Side = 2 })
+		local Section = WeaponsTab:Section({ Name = "Hitbox Expander", Icon = "cube", Side = 2, Needs = "Hooks" })
 
 		local Enabled = Section:Toggle({
 			Name = "Enabled",
@@ -375,7 +376,7 @@ return function(self)
 
 	--@ selection
 	do
-		local Section = RageTab:Section({ Name = "Selection", Icon = "search", Side = 2 })
+		local Section = RageTab:Section({ Name = "Selection", Icon = "search", Side = 2, Needs = "Hooks" })
 
 		Section:Chips({
 			Name = "Hitboxes",
@@ -397,14 +398,33 @@ return function(self)
 			Tooltip = "Nearest to you or to where you look. Threat: who aims at you, then who holds a gun. Most Hurt: who you have damaged most. Retaliate: who shot at you last.",
 			Flag = "Combat/Rage/Priority",
 		})
-		Section:Toggle({ Name = "Reloading First", Default = false, Tooltip = "Takes a player who is reloading before anyone else, whatever Priority says, if a bone of theirs is showing. Marked players still come first.", Flag = "Combat/Rage/ReloadingFirst" })
+		Section:Toggle({ Name = "Reloading First", Default = false, Tooltip = "Takes a player who is reloading before anyone else, whatever Priority says, if a bone of theirs is showing. Marked players still come first.", Needs = "Upvalues", Flag = "Combat/Rage/ReloadingFirst" })
 
 		Section:Slider({ Name = "Field Of View", Min = 10, Max = 360, Default = 360, Suffix = "°", Tooltip = "Only targets inside this angle of where you look. 360 is everyone around you.", Flag = "Combat/Rage/FOV" })
 	end
 
+	--@ where a shot goes and how a moving target is led, silent aim's settings that camera aim goes by too. They are on
+	-- silent aim's cog, or on camera aim's where the executor cannot do silent aim
+	local function HitPart(Panel)
+		Panel:Dropdown({
+			Name = "Hit Part",
+			Options = { "Head", "Torso", "Legs", "Closest", "Mixed" },
+			Default = "Head",
+			Multi = false,
+			Tooltip = "Closest takes the part nearest your mouse. Mixed rolls head or torso for each shot.",
+			Flag = "Combat/Silent/Part",
+		})
+		Panel:Slider({ Name = "Head Chance", Min = 0, Max = 100, Default = 40, Suffix = "%", Tooltip = "How often a shot goes to the head.", Flag = "Combat/Silent/HeadChance", DependsOn = "Combat/Silent/Part", DependsValue = "Mixed" })
+	end
+
+	local function Leading(Panel)
+		Panel:Toggle({ Name = "Predict Movement", Default = true, Tooltip = "Leads moving targets.", Flag = "Combat/Silent/Prediction" })
+		Panel:Toggle({ Name = "Bullet Drop", Default = true, Tooltip = "Aims above for gravity.", Flag = "Combat/Silent/Drop" })
+	end
+
 	--@ silent aim
 	do
-		local Section = LegitTab:Section({ Name = "Silent Aim", Icon = "target", Side = 1 })
+		local Section = LegitTab:Section({ Name = "Silent Aim", Icon = "target", Side = 1, Needs = "Hooks" })
 
 		local Enabled = Section:Toggle({
 			Name = "Enabled",
@@ -417,18 +437,13 @@ return function(self)
 		})
 
 		local Settings = Enabled:Settings()
-		Settings:Dropdown({
-			Name = "Hit Part",
-			Options = { "Head", "Torso", "Legs", "Closest", "Mixed" },
-			Default = "Head",
-			Multi = false,
-			Tooltip = "Closest takes the part nearest your mouse. Mixed rolls head or torso for each shot.",
-			Flag = "Combat/Silent/Part",
-		})
-		Settings:Slider({ Name = "Head Chance", Min = 0, Max = 100, Default = 40, Suffix = "%", Tooltip = "How often a shot goes to the head.", Flag = "Combat/Silent/HeadChance", DependsOn = "Combat/Silent/Part", DependsValue = "Mixed" })
+		if Support.Hooks then
+			HitPart(Settings)
+		end
 		Settings:Toggle({ Name = "Stick To Target", Default = false, Tooltip = "Keeps the same target for as long as it passes the checks and stays in the circle.", Flag = "Combat/Silent/Sticky" })
-		Settings:Toggle({ Name = "Predict Movement", Default = true, Tooltip = "Leads moving targets.", Flag = "Combat/Silent/Prediction" })
-		Settings:Toggle({ Name = "Bullet Drop", Default = true, Tooltip = "Aims above for gravity.", Flag = "Combat/Silent/Drop" })
+		if Support.Hooks then
+			Leading(Settings)
+		end
 		Settings:Toggle({ Name = "Only While Aiming", Default = false, Tooltip = "Only while you aim or are scoped in.", Flag = "Combat/Shots/AimOnly" })
 		Settings:Slider({
 			Name = "Minimum Range",
@@ -483,7 +498,7 @@ return function(self)
 
 	--@ camera aim
 	do
-		local Section = LegitTab:Section({ Name = "Camera Aim", Icon = "robot", Side = 1 })
+		local Section = LegitTab:Section({ Name = "Camera Aim", Icon = "robot", Side = 1, Needs = "Upvalues" })
 
 		local Enabled = Section:Toggle({
 			Name = "Enabled",
@@ -494,6 +509,11 @@ return function(self)
 			Tooltip = "Turns your camera toward the selected target while held.",
 			Flag = "Combat/Aim/Enabled",
 		})
+		if not Support.Hooks then
+			local Settings = Enabled:Settings()
+			HitPart(Settings)
+			Leading(Settings)
+		end
 		Section:Slider({
 			Name = "Smoothness",
 			Min = 1,
@@ -614,7 +634,7 @@ return function(self)
 			Default = { 20, 80 },
 			Suffix = "%",
 			Tooltip = "Each shot's chance to be redirected is picked between these two.",
-			Flag = "Combat/Selection/Chance",
+			Needs = "Hooks", Flag = "Combat/Selection/Chance",
 			DependsOn = Priority,
 			DependsValue = "Hit Chance",
 		})
@@ -647,7 +667,7 @@ return function(self)
 			Name = "Highlight Target",
 			Default = false,
 			Color = Color3.fromRGB(255, 80, 80),
-			Tooltip = "Outlines the selected target.",
+			Tooltip = "Locks four glowing corners onto the selected target.",
 			Flag = "Combat/Aim/Highlight",
 		})
 		Section:Toggle({
@@ -655,7 +675,7 @@ return function(self)
 			Default = false,
 			Color = Color3.fromRGB(80, 200, 255),
 			Tooltip = "Marks where shots are aimed after prediction.",
-			Flag = "Combat/Aim/PredictionPoint",
+			Needs = "Draws", Flag = "Combat/Aim/PredictionPoint",
 		})
 
 		Section:Toggle({

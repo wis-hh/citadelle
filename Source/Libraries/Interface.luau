@@ -1781,7 +1781,7 @@ local function elementPanel(section, owner, item, name, settings)
 	panel = setmetatable({
 		Window = win, Tab = section.Tab, Name = section.Name, Root = spare, Card = card, Body = body,
 		Items = {}, HeaderH = 0, TotalH = 0, CardH = 0, Y = 0, Dragging = false, Dropping = false,
-		IsPanel = true, Owner = owner, OwnerItem = item, OwnerSection = section, Frame = wrapper, Cog = cog, Slide = 0,
+		Absent = item.Absent, IsPanel = true, Owner = owner, OwnerItem = item, OwnerSection = section, Frame = wrapper, Cog = cog, Slide = 0,
 		FlagPrefix = owner.Flag or (section.Tab.Name .. "/" .. section.Name .. "/" .. tostring(name)),
 	}, Section)
 	panel.Column = { Layout = function() wrapper.Size = Offset(panelWidth(), panel.TotalH) end }
@@ -1884,7 +1884,10 @@ function Section:Toggle(options)
 		toggle.Value = value
 		render(true)
 		syncHotkey()
-		if value and options.Warning and not win.WarningShown then
+		-- a warning with words of its own says them; the others share one notice, shown once
+		if value and type(options.Warning) == "string" then
+			win:Notify({ Text = options.Warning, Icon = "info", Color = Color3.fromRGB(236, 170, 72) })
+		elseif value and options.Warning and not win.WarningShown then
 			win.WarningShown = true
 			win:Notify({ Text = "Amber features can be detected or rubberband you.", Icon = "info", Color = Color3.fromRGB(236, 170, 72) })
 		end
@@ -3909,12 +3912,110 @@ local function AttachWarning(Item)
 		Fg = function() return Color3.fromRGB(30, 22, 10) end, TextSize = 10, Text = "!", Weight = Enum.FontWeight.Bold,
 		TextXAlignment = Enum.TextXAlignment.Center, Size = Dim2(1, 0, 1, 0),
 	}, Badge)
+	-- A live client can go without ever reporting a name's TextBounds, leaving them at 0: the badge then lay on the
+	-- name. TextService measures without the label having been drawn, and until either has answered the badge waits.
+	local Measured = 0
 	local function Follow()
-		Badge.Position = Offset(math.ceil(Caption.TextBounds.X) + 5, floor((Metrics.Row - 12) / 2))
+		local Width = Caption.TextBounds.X
+		if Width <= 0 then
+			local Box = Caption.AbsoluteSize.X
+			Width = if Box > 0 then math.min(Measured, Box) else Measured
+		end
+		Badge.Visible = Width > 0
+		Badge.Position = Offset(math.ceil(Width) + 5, floor((Metrics.Row - 12) / 2))
+	end
+	local function Measure()
+		task.spawn(function()
+			local Ok, Bounds = pcall(function()
+				local Params = Instance.new("GetTextBoundsParams")
+				Params.Text, Params.Font, Params.Size, Params.Width = Caption.Text, Caption.FontFace, Caption.TextSize, 1000
+				return game:GetService("TextService"):GetTextBoundsAsync(Params)
+			end)
+			if Ok then
+				Measured = Bounds.X
+				Follow()
+			end
+		end)
 	end
 	Caption:GetPropertyChangedSignal("TextBounds"):Connect(Follow)
+	Caption:GetPropertyChangedSignal("Text"):Connect(Measure)
+	Caption:GetPropertyChangedSignal("FontFace"):Connect(Measure)
 	Follow()
+	Measure()
 	if Item.Label then layoutSlots(Item) end
+end
+
+-- Needs: what the executor has to be able to do for an element to work, a name or a list of names looked up in the
+-- window's Supports. One that cannot work is still built, so that what reads its flag finds it, and is then taken off
+-- the menu for good: off if it is a toggle, whatever a config says, and not found by search or favourites.
+function Window:_unmet(needs)
+	if needs == nil or not self.Supports then return false end
+	for _, name in if type(needs) == "table" then needs else { needs } do
+		if not self.Supports[name] then return true end
+	end
+	return false
+end
+
+function Window:_takeAway(item, object)
+	item.Absent, object.Absent = true, true
+	if type(object.Value) == "boolean" and object.Set then
+		object:Set(false, true)
+		function object:Set() end
+	end
+	item.Visible = false
+	item.Frame.Visible = false
+	item.Section:Layout(false)
+end
+
+-- once the menu is built: a section with nothing left in it goes, and a tab with no section left
+function Window:Prune()
+	local emptied = {}
+	for index = #self.Sections, 1, -1 do
+		local section = self.Sections[index]
+		local gone = #section.Items > 0
+		for _, item in section.Items do
+			if not item.Absent then gone = false break end
+		end
+		if gone then
+			table.remove(self.Sections, index)
+			section.Root.Visible = false
+			local column = section.Column
+			table.remove(column.Sections, table.find(column.Sections, section))
+			column:Layout(false)
+			emptied[section.Tab] = true
+		end
+	end
+
+	for tab in emptied do
+		local left = 0
+		for _, column in tab.Columns do left += #column.Sections end
+		if left > 0 then continue end
+
+		tab.Button.Visible = false
+		table.remove(self.Tabs, table.find(self.Tabs, tab))
+		for _, category in self.CategoryList do
+			local index = table.find(category.Tabs, tab)
+			if index then
+				table.remove(category.Tabs, index)
+				if #category.Tabs == 0 then
+					category.Label.Visible = false
+					table.remove(self.CategoryList, table.find(self.CategoryList, category))
+				end
+				break
+			end
+		end
+		local index = table.find(self.RootTabs, tab)
+		if index then table.remove(self.RootTabs, index) end
+
+		if self.CurrentTab == tab then
+			tab.Page.Visible = false
+			tab.Page.Parent = self.Park
+			self.CurrentTab = nil
+			if self.Tabs[1] then self:SelectTab(self.Tabs[1], true) end
+		end
+	end
+
+	if next(emptied) then self:Relayout() end
 end
 
 -- Every element accepts DependsOn, Tooltip and Warning, applied after it's built.
@@ -3923,7 +4024,9 @@ for _, method in { "Toggle", "Label", "Keybind", "Colorpicker", "Slider", "Range
 	Section[method] = function(section, options, ...)
 		local object = build(section, options, ...)
 		local item = type(options) == "table" and type(object) == "table" and object.Item
-		if item then
+		if item and (section.Absent or section.Window:_unmet(options.Needs)) then
+			section.Window:_takeAway(item, object)
+		elseif item then
 			local Tip = options.Tooltip
 			if options.Warning then
 				local Reason = type(options.Warning) == "string" and options.Warning or WarningText
@@ -4333,7 +4436,7 @@ end
 -- The text and the health bar are dragged to another side of the box, and a click on a colored line opens its color.
 -- Dragging anywhere else turns the body and the wheel over it zooms; Set(nil) puts the view back with the layout.
 --   options: Parts = { Enabled, Box, BoxStyle, BoxFill, Name, Info, Skeleton, HeadDot, Look, Snapline, Arrow, Flags,
---            Warning, Visible, SquadColor, Font, TextSize, Outline } (the elements that hold those settings)
+--            Warning, Visible, SquadColor, Font, TextSize, Outline, Glow } (the elements that hold those settings)
 --   The value is the layout, { Name = "Top", Health = "Left", ... }, saved under the element's flag.
 --   object:SetAs("Enemy" | "Visible" | "Aiming" | "Squad") previews the colors of that case.
 --   object.OnDraw is called after each redraw.
@@ -4400,12 +4503,23 @@ function Section:EspPreview(options)
 	-- where the box, the joints and the head land, for the view's current width
 	local shape, shapeWidth = nil, 0
 
+	-- the box's wash deepens towards the feet, and a snapline fades in towards the body
+	local function fade(inst, from, to, rotation)
+		local gradient = Instance.new("UIGradient")
+		gradient.Transparency = NumberSequence.new(from, to)
+		gradient.Rotation = rotation
+		gradient.Parent = inst
+	end
 	local fill = plain("Frame", 2)
+	fade(fill, 0.98, 0.66, 90)
 	local snap = plain("Frame", 3)
-	local box = {}
+	fade(snap, 0.85, 0, 0)
+	local box, halo = {}, {}
 	for index = 1, 8 do
 		box[index] = plain("Frame", 5)
 		edge(box[index])
+		halo[index] = plain("Frame", 4)
+		halo[index].BackgroundTransparency = 0.78
 	end
 
 	local bones = {}
@@ -4416,7 +4530,9 @@ function Section:EspPreview(options)
 		{ "Waist", "LeftHip" }, { "LeftHip", "LeftKnee" }, { "LeftKnee", "LeftAnkle" }, { "LeftAnkle", "LeftFoot" },
 		{ "Waist", "RightHip" }, { "RightHip", "RightKnee" }, { "RightKnee", "RightAnkle" }, { "RightAnkle", "RightFoot" },
 	} do
-		table.insert(bones, { From = pair[1], To = pair[2], Frame = plain("Frame", 4) })
+		local under = plain("Frame", 3)
+		under.BackgroundColor3 = Color3.new(0, 0, 0)
+		table.insert(bones, { From = pair[1], To = pair[2], Frame = plain("Frame", 4), Under = under })
 	end
 
 	-- copies your character again when it has changed
@@ -4454,7 +4570,15 @@ function Section:EspPreview(options)
 	local healthBack = plain("Frame", 6)
 	healthBack.BackgroundColor3 = Color3.new(0, 0, 0)
 	local healthFill = plain("Frame", 7)
-	healthFill.BackgroundColor3 = Color3.fromRGB(215, 215, 40)
+	healthFill.BackgroundColor3 = Color3.new(1, 1, 1)
+	-- the game's red to green bar, as far as the example player's 65 goes
+	local healthColors = Instance.new("UIGradient")
+	healthColors.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 40, 40)),
+		ColorSequenceKeypoint.new(0.5 / 0.65, Color3.fromRGB(255, 220, 40)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(197, 230, 46)),
+	})
+	healthColors.Parent = healthFill
 	local healthText = plain("TextLabel", 8)
 	healthText.BackgroundTransparency = 1
 	healthText.Text = "65"
@@ -4522,12 +4646,17 @@ function Section:EspPreview(options)
 
 		-- box
 		shown = on(parts.Box)
+		local glow = parts.Glow == nil or parts.Glow.Value == true
+		local outline = parts.Outline == nil or parts.Outline.Value == true
 		fill.Visible = shown and parts.BoxFill ~= nil and parts.BoxFill.Value == true
 		local corners = parts.BoxStyle ~= nil and parts.BoxStyle.Value == "Corners"
-		for index, segment in box do segment.Visible = shown and (corners or index <= 4) end
+		for index, segment in box do
+			segment.Visible = shown and (corners or index <= 4)
+			halo[index].Visible = segment.Visible and glow
+		end
 		if shown then
 			local color = colorOf(parts.Box)
-			fill.BackgroundColor3, fill.BackgroundTransparency = color, 0.8
+			fill.BackgroundColor3, fill.BackgroundTransparency = color, 0
 			put(fill, left, boxTop, right - left, boxBottom - boxTop)
 			for _, segment in box do segment.BackgroundColor3 = color end
 			if corners then
@@ -4540,6 +4669,11 @@ function Section:EspPreview(options)
 				put(box[1], left, boxTop, right - left, 1); put(box[2], left, boxBottom, right - left + 1, 1)
 				put(box[3], left, boxTop, 1, boxBottom - boxTop); put(box[4], right, boxTop, 1, boxBottom - boxTop)
 			end
+			for index, segment in box do
+				local at, size = segment.Position, segment.Size
+				halo[index].BackgroundColor3 = color
+				put(halo[index], at.X.Offset - 2, at.Y.Offset - 2, size.X.Offset + 4, size.Y.Offset + 4)
+			end
 			part(parts.Box, true, left, boxTop, right, boxTop)
 			part(parts.Box, true, left, boxBottom, right, boxBottom)
 			part(parts.Box, true, left, boxTop, left, boxBottom)
@@ -4550,11 +4684,14 @@ function Section:EspPreview(options)
 		shown = on(parts.Skeleton)
 		for _, bone in bones do
 			bone.Frame.Visible = shown
+			bone.Under.Visible = shown and outline
 			if shown then
 				local from, to = shape.Points[bone.From], shape.Points[bone.To]
 				local ax, ay, bx, by = from[1], from[2], to[1], to[2]
 				bone.Frame.BackgroundColor3 = colorOf(parts.Skeleton)
 				join(bone.Frame, ax, ay, bx, by)
+				join(bone.Under, ax, ay, bx, by)
+				bone.Under.Size = bone.Under.Size + Offset(0, 2)
 				part(parts.Skeleton, true, ax, ay, bx, by)
 			end
 		end
@@ -4589,7 +4726,6 @@ function Section:EspPreview(options)
 		-- the closest built in Roblox fonts to the drawing fonts
 		local family = if fontName == "UI" then "SourceSansPro" elseif fontName == "System" then "Arial" else "Inconsolata"
 		local font = Font.new(`rbxasset://fonts/families/{family}.json`)
-		local outline = parts.Outline == nil or parts.Outline.Value == true
 		local function style(inst, text, color, textSize)
 			inst.FontFace = font
 			inst.TextSize = textSize
@@ -4615,6 +4751,7 @@ function Section:EspPreview(options)
 				put(healthBack, x, boxTop - 1, 4, tall + 2)
 				local filled = round(tall * 0.65)
 				put(healthFill, x + 1, boxBottom - filled, 2, filled)
+				healthColors.Rotation = -90
 				put(healthText, if healthSide == "Left" then x - 17 else x + 5, boxBottom - filled - size / 2, 16, size)
 				put(texts.Health, if healthSide == "Left" then x - 18 else x - 4, boxTop - 1, 26, tall + 2)
 			else
@@ -4622,6 +4759,7 @@ function Section:EspPreview(options)
 				local y = if healthSide == "Top" then boxTop - 7 else boxBottom + 3
 				put(healthBack, left - 1, y, wide + 2, 4)
 				put(healthFill, left, y + 1, round(wide * 0.65), 2)
+				healthColors.Rotation = 0
 				put(healthText, right + 3, y - size / 2 + 2, 16, size)
 				put(texts.Health, left - 1, y - 4, wide + 2, 12)
 			end
@@ -4798,7 +4936,7 @@ function Section:EspPreview(options)
 	-- redrawn only when something it shows has changed, and only while it can be seen
 	local last, wait, since = "", 0, math.huge
 	local watched = {}
-	for _, key in { "Enabled", "Box", "BoxStyle", "BoxFill", "Name", "Info", "Skeleton", "HeadDot", "Look", "Snapline", "Arrow", "Flags", "Warning", "Visible", "SquadColor", "Font", "TextSize", "Outline" } do
+	for _, key in { "Enabled", "Box", "BoxStyle", "BoxFill", "Name", "Info", "Skeleton", "HeadDot", "Look", "Snapline", "Arrow", "Flags", "Warning", "Visible", "SquadColor", "Font", "TextSize", "Outline", "Glow" } do
 		if parts[key] then table.insert(watched, parts[key]) end
 	end
 	local function signature()
@@ -4873,6 +5011,7 @@ function Tab:Section(options)
 	local body = new("Frame", { Position = Offset(Metrics.Pad - 1, -1), Size = Dim2(1, -(Metrics.Pad - 1) * 2, 1, 2) }, card)
 	section = setmetatable({
 		Window = win, Tab = self, Column = column, Name = options.Name, Root = root, Card = card, Body = body,
+		Absent = win:_unmet(options.Needs), -- everything in it is then left out
 		Items = {}, HeaderH = headerH, TotalH = headerH, CardH = 0, Y = 0, Dragging = false, Dropping = false, Title = title,
 		Collapsible = options.Collapsible == true, Collapsed = false, Chevron = chevron,
 	}, Section)
@@ -5144,17 +5283,33 @@ end
 
 function Window:Notify(options)
 	if type(options) == "string" then options = { Text = options } end
-	local frame = new("Frame", { Bg = "Background", Size = Offset(60, 28), Radius = Metrics.FloatRadius, Border = "Outline", Visible = false }, self.Notifications)
-	makeIcon(frame, options.Icon or "check", 14, function() return options.Color or RGB(112, 205, 132) end, "Background", { Position = Offset(8, 7) })
-	local text = label(frame, { Text = options.Text, TextSize = 12, X = 28, RowH = 28, W = 340, Truncate = Enum.TextTruncate.AtEnd })
-	local entry = { Frame = frame, Fader = newFader(frame) }
+	-- One that has gone is kept and shown again: building one is a dozen objects and a shotgun asks for nine at once.
+	-- Kept by icon; one with a colour of its own is built for the occasion.
+	local kind = not options.Color and (options.Icon or "check")
+	self.NotifySpare = self.NotifySpare or {}
+	local spare = kind and self.NotifySpare[kind]
+	local card = spare and table.remove(spare)
+	if card then
+		setText(card.Label, options.Text or "")
+		-- its slide out may still be settling, and would carry on from there
+		local map = Tracks[card.Frame]
+		if map and map.Position then untrack(map.Position) end
+	else
+		local frame = new("Frame", { Bg = "Background", Size = Offset(60, 28), Radius = Metrics.FloatRadius, Border = "Outline", Visible = false }, self.Notifications)
+		makeIcon(frame, options.Icon or "check", 14, function() return options.Color or RGB(112, 205, 132) end, "Background", { Position = Offset(8, 7) })
+		local text = label(frame, { Text = options.Text, TextSize = 12, X = 28, RowH = 28, W = 340, Truncate = Enum.TextTruncate.AtEnd })
+		card = { Frame = frame, Label = text, Fader = newFader(frame) }
+		text:GetPropertyChangedSignal("TextBounds"):Connect(function() if card.Fit then card.Fit() end end)
+	end
+	local frame, text = card.Frame, card.Label
+	local entry = { Frame = frame, Fader = card.Fader }
 	table.insert(self.NotifyStack, 1, entry)
 	local function fit()
 		frame.Size = Offset(math.min(math.ceil(text.TextBounds.X), 340) + 38, 28)
 		-- Re-centred as the text is measured (a font can finish loading after it appears).
 		if entry.Placed and not entry.Gone then self:_stackNotifications() end
 	end
-	text:GetPropertyChangedSignal("TextBounds"):Connect(fit)
+	card.Fit = fit
 	fit()
 	function entry.Dismiss()
 		if entry.Gone then return end
@@ -5162,7 +5317,15 @@ function Window:Notify(options)
 		table.remove(self.NotifyStack, table.find(self.NotifyStack, entry))
 		local position = frame.Position
 		animate(frame, "Position", Offset(position.X.Offset, position.Y.Offset + 12), "Smooth")
-		entry.Fader:Hide(function() frame:Destroy() end)
+		entry.Fader:Hide(function()
+			local list = kind and (self.NotifySpare[kind] or {})
+			if list and #list < 12 then
+				self.NotifySpare[kind] = list
+				table.insert(list, card)
+			else
+				frame:Destroy()
+			end
+		end)
 		self:_stackNotifications()
 	end
 	self:_stackNotifications()
@@ -8299,6 +8462,7 @@ function Blossom.new(options)
 		Width = startW, Height = startH, MinSize = minSize, ColumnW = (startW - Metrics.ContentX - Metrics.Pad * 3) / 2,
 		ResizeJobs = {}, ResizeHandles = {},
 		Version = options.Version,
+		Supports = options.Supports,
 		Title = options.Title or "Blossom", Logo = options.Logo, TintLogo = options.TintLogo == true, Tabs = {}, Sections = {}, Columns = {}, Index = {}, Binds = {}, Colors = {}, Flags = {},
 		ThemeRows = {}, HotkeyEntries = {}, HotkeyOrder = {}, NotifyStack = {}, Connections = {}, Jobs = {}, Moved = {}, PendingThemeKeys = {}, FlagOwners = {},
 		ThemeClock = 0, SidebarY = Metrics.FirstCategory, SidebarHasTabs = false, SidebarAfterCategory = false,

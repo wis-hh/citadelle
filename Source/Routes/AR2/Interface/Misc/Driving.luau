@@ -151,7 +151,7 @@ return function(self)
 			Default = false,
 			Tooltip = "Damaged wheels drive at full speed. Only the slowdown your own game applies is removed.",
 			Warning = true,
-			Flag = "Misc/Vehicle/NoTireDamage",
+			Needs = { "Hooks", "Upvalues" }, Flag = "Misc/Vehicle/NoTireDamage",
 		})
 		Section:Button({
 			Name = "Flip Upright",

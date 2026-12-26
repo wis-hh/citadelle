@@ -14,7 +14,7 @@ return function(self)
 	--@ session
 	do
 		local Section = Tab:Section({ Name = "Alerts", Icon = "gear", Side = 1 })
-		Section:Toggle({ Name = "Shot At Warning", Default = false, Color = Color3.fromRGB(255, 90, 60), Tooltip = "An arrow and a notice when someone's shot passes close to your head. Squad mates and whitelisted players are left out.", Flag = "Misc/ShotWarning" })
+		Section:Toggle({ Name = "Shot At Warning", Default = false, Color = Color3.fromRGB(255, 90, 60), Tooltip = "An arrow and a notice when someone's shot passes close to your head. Squad mates and whitelisted players are left out.", Needs = { "Upvalues", "Drawing" }, Flag = "Misc/ShotWarning" })
 
 		Section:Toggle({ Name = "Join Alerts", Default = false, Tooltip = "A notification when someone joins or leaves.", Flag = "Misc/JoinAlerts" })
 		local Staff = Section:Toggle({
@@ -120,7 +120,7 @@ return function(self)
 			Name = "Invite Blocker",
 			Default = false,
 			Tooltip = "Declines squad invites as they arrive: no invite card, no sound, and the squad list stays closed.",
-			Flag = "Misc/InviteBlocker",
+			Needs = "Upvalues", Flag = "Misc/InviteBlocker",
 		})
 	end
 
@@ -154,7 +154,7 @@ return function(self)
 
 	--@ spectate
 	do
-		local Section = Tab:Section({ Name = "Spectate", Icon = "user", Side = 2 })
+		local Section = Tab:Section({ Name = "Spectate", Icon = "user", Side = 2, Needs = "Hooks" })
 
 		-- spectating is on while Game.SpectateTarget is set: the Spectate button sets it and Stop clears it
 		Section:PlayerList({

@@ -1,6 +1,7 @@
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local Base = require("@core/Base")
+local Support = require("@core/Support")
 local Tracker = require("@core/Tracker")
 local Game = require("@routes/AR2/Game")
 local Targeting = require("@core/Targeting")
@@ -64,7 +65,7 @@ return function(self)
 			local Action = type(Item) == "table" and rawget(Item, "Action")
 
 			if type(Action) == "function" then
-				for _, Value in debug.getupvalues(Action) do
+				for _, Value in Support.GetUpvalues(Action) do
 					if type(Value) == "table" and type(rawget(Value, Head)) == "number" then
 						Baselines[Model] = Value
 						return Value

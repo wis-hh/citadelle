@@ -1,13 +1,18 @@
-if not isfolder("Citadelle") then
+local Support = require("@core/Support")
+
+if Support.Files and not isfolder("Citadelle") then
 	makefolder("Citadelle")
 end
 
 local Icons = {}
 
-for name, bytes in __ICONS__ do
-	local path = `Citadelle/{name}.png`
-	writefile(path, bytes)
-	Icons[name] = getcustomasset(path)
+-- an executor that cannot load pictures of our own does without them
+if Support.Assets then
+	for name, bytes in __ICONS__ do
+		local path = `Citadelle/{name}.png`
+		writefile(path, bytes)
+		Icons[name] = getcustomasset(path)
+	end
 end
 
 local Interface = require("@libraries/Interface")
@@ -20,7 +25,7 @@ end
 
 -- Configs used to be kept in the menu library's folder, Blossom. They are copied over once, the first time there is no
 -- Citadelle/Configs yet, and the originals are left where they are.
-if not isfolder("Citadelle/Configs") then
+if Support.Files and not isfolder("Citadelle/Configs") then
 	makefolder("Citadelle/Configs")
 
 	pcall(function()
@@ -56,6 +61,7 @@ local Window = Interface.new({
 	Theme = "Slate",
 	Logo = Icons.logo,
 	TintLogo = true,
+	Supports = Support, -- what an element's Needs is checked against
 })
 
 local Cleanups = {}
