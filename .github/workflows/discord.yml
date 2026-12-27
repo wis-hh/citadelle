@@ -1,0 +1,90 @@
+# Posts every commit pushed to main into a Discord channel.
+# Needs a repository secret named DISCORD_WEBHOOK holding the channel's webhook URL.
+name: Discord commit feed
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Post the commits to Discord
+        env:
+          WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+        # the commit messages are read from the event file, never pasted into a shell command
+        run: |
+          python3 - <<'PY'
+          import json, os, re, sys, time, urllib.error, urllib.request
+
+          Color = 0xA9BEFC
+          Most = 10  # commits posted for one push, the rest are counted in one last message
+
+          Webhook = os.environ.get("WEBHOOK", "").strip()
+          if not Webhook:
+              print("::warning::The DISCORD_WEBHOOK secret is not set, nothing was posted")
+              sys.exit(0)
+
+          with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as File:
+              Event = json.load(File)
+
+          Repo = Event["repository"]["full_name"]
+          Branch = Event["ref"].removeprefix("refs/heads/")
+          Logo = f"https://raw.githubusercontent.com/{Repo}/{Branch}/.github/discord.png"
+
+          def Plain(Text):
+              """A commit title shown as written: no formatting and no hidden links."""
+              return re.sub(r"([\\*_~`|\[\]])", r"\\\1", Text)
+
+          def Send(Embed):
+              Body = json.dumps({
+                  "username": "citadelle",
+                  "avatar_url": Logo,
+                  "embeds": [Embed],
+                  "allowed_mentions": {"parse": []},
+              }).encode()
+              Headers = {"Content-Type": "application/json", "User-Agent": "citadelle-commit-feed"}
+
+              for _ in range(5):
+                  try:
+                      urllib.request.urlopen(urllib.request.Request(Webhook, Body, Headers), timeout=30)
+                      return
+                  except urllib.error.HTTPError as Problem:
+                      if Problem.code != 429:
+                          sys.exit(f"Discord refused the message: {Problem.code} {Problem.read().decode(errors='replace')[:300]}")
+                      time.sleep(float(json.load(Problem).get("retry_after", 2)) + 0.5)
+
+              sys.exit("Discord kept rate limiting, gave up")
+
+          # commits already pushed to another branch are not new
+          Commits = [Commit for Commit in Event.get("commits", []) if Commit.get("distinct", True)]
+
+          for Commit in Commits[:Most]:
+              Author = Commit["author"]
+              User = Author.get("username")
+              Title = Commit["message"].split("\n", 1)[0][:250]
+
+              Send({
+                  "color": Color,
+                  "author": {
+                      "name": f"{'@' + User if User else Author['name']} - Commit",
+                      "icon_url": f"https://github.com/{User}.png?size=64" if User else Logo,
+                  },
+                  "description": f"[#{Commit['id'][:8]}]({Commit['url']})\n**{Plain(Title)}**",
+                  "footer": {"text": Repo, "icon_url": Logo},
+                  "timestamp": Commit["timestamp"],
+              })
+              time.sleep(1)
+
+          if len(Commits) > Most:
+              Send({
+                  "color": Color,
+                  "description": f"[and {len(Commits) - Most} more commits]({Event['compare']})",
+                  "footer": {"text": Repo, "icon_url": Logo},
+              })
+
+          print(f"Posted {min(len(Commits), Most)} of {len(Commits)} new commits")
+          PY
