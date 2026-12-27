@@ -1,4 +1,5 @@
 local Base = require("@core/Base")
+local ZombieKinds = require("@routes/AR2/ZombieKinds")
 
 -- Read by Features/Visuals/Zombies.luau. The text settings come from the Players tab's Style section.
 -- No health bar: zombies have no Humanoid (they animate through an AnimationController) and the game sends no zombie
@@ -52,6 +53,14 @@ return function(self)
 			Needs = "Draws", Flag = "Visuals/Zombies/Skeleton",
 		})
 
+		Section:Toggle({
+			Name = "On Map",
+			Default = false,
+			Color = Color3.fromRGB(255, 170, 60),
+			Tooltip = "A dot on the game's map for every zombie your game has loaded. Rest the pointer on one for its name.",
+			Flag = "Visuals/Zombies/Map",
+		})
+
 		Section:Divider({ Text = "Info" })
 		Section:Toggle({ Name = "Distance", Default = false, Tooltip = "Studs from you.", Needs = "Draws", Flag = "Visuals/Zombies/Distance" })
 		Section:Toggle({
@@ -86,6 +95,16 @@ return function(self)
 	--@ range, for the ESP, chams and alerts
 	do
 		local Section = Tab:Section({ Name = "Range", Icon = "layout", Side = 1 })
+
+		Section:Dropdown({
+			Name = "Show Only",
+			Options = ZombieKinds.Options,
+			Default = {},
+			Multi = true,
+			MaxRows = 8,
+			Tooltip = "Shows only zombies of the kinds picked here, on the ESP, chams, map and radar. Nothing picked shows every zombie. The boss ranks are the ones the game's journal uses.",
+			Flag = "Visuals/Zombies/Only",
+		})
 
 		Section:Slider({
 			Name = "Max Distance",

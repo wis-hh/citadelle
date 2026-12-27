@@ -604,6 +604,90 @@ return function(self)
 
 	Tracker.Connection(RunService.Heartbeat:Connect(Step))
 
+	--// air jump
+	-- The game only jumps from the ground (Classes/Characters.lua attemptJump refuses in Freefall), so the second jump
+	-- is made here the way it makes the first one: the same power, the humanoid told to jump, and its animation. No jump
+	-- message is sent. Once until you are on something again.
+	local AirSince, AirJumped = nil, false
+	local Grounded = {
+		[Enum.HumanoidStateType.Running] = true,
+		[Enum.HumanoidStateType.RunningNoPhysics] = true,
+		[Enum.HumanoidStateType.Landed] = true,
+		[Enum.HumanoidStateType.Climbing] = true,
+		[Enum.HumanoidStateType.Seated] = true,
+		[Enum.HumanoidStateType.Swimming] = true,
+	}
+
+	Tracker.Connection(RunService.Heartbeat:Connect(function()
+		local Character = GetCharacter()
+		if not Character or Grounded[Character.Humanoid:GetState()] then
+			AirSince, AirJumped = nil, false
+		else
+			AirSince = AirSince or os.clock()
+		end
+	end))
+
+	-- an item that stops the game's own jump stops this one too
+	local function HandsFree(Character)
+		local Item = Character.EquippedItem
+		if not Item then
+			return true
+		end
+
+		if Item.BlocksJumpWhileHeld then
+			return false
+		end
+
+		return not (Item.BlocksJumpWhileUsed and (Character.UsingItem or Item.Reloading))
+	end
+
+	local function AirJump()
+		local Character = GetCharacter()
+		if not Character or AirJumped or not States["Misc/Actions/AirJump"].Value then
+			return
+		end
+
+		-- a moment in the air first, so the press that left the ground is not also the second jump
+		if not AirSince or os.clock() - AirSince < 0.15 then
+			return
+		end
+
+		if Game.FreeCamActive or (Game.Flying and Game.Flying()) or Character.Sitting or Character.Vehicle
+			or Character.Climbing or Character.Vaulting or Character.Mounting or Character.Rubberbanding
+			or (MenuOpen() and not States["Misc/Actions/InventoryMove"].Value)
+			or UserInputService:GetFocusedTextBox() or not HandsFree(Character)
+		then
+			return
+		end
+
+		local Humanoid = Character.Humanoid
+		if Humanoid:GetState() ~= Enum.HumanoidStateType.Freefall then
+			return
+		end
+
+		local Power = Game.Configs.Character.Jump.JumpPower
+		local Ok, Perk = pcall(function()
+			return Character:HasPerk("Athletic Gear") and Game.Configs.PerkTuning("Athletic Gear").JumpPowerBoost
+		end)
+		if Ok and type(Perk) == "number" then
+			Power += Perk
+		end
+
+		AirJumped = true
+		Humanoid.JumpPower = Power
+		Humanoid.UseJumpPower = true
+		Humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+		pcall(function()
+			Character.Animator:RunAction("Jump", Character.MoveState)
+		end)
+	end
+
+	Tracker.Connection(UserInputService.InputBegan:Connect(function(Input)
+		if Input.KeyCode ~= Enum.KeyCode.Unknown and Input.KeyCode == Game.Configs.Keybinds.Character.Jump.Key then
+			AirJump()
+		end
+	end))
+
 	-- the jump action refuses while the inventory is open: for this one call the game is told it is shut
 	Tracker.Connection(UserInputService.InputBegan:Connect(function(Input)
 		if Input.KeyCode == Enum.KeyCode.Unknown or not States["Misc/Actions/InventoryMove"].Value then

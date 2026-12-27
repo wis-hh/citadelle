@@ -8196,6 +8196,25 @@ function Window:Feed(options)
 	return feed
 end
 
+-- An empty square on the screen, outside the menu, for the caller to fill. Dragged while the menu is open, and its
+-- place is kept like the window's. options: Name, Size, X, Y (where it starts, in pixels from the top left)
+function Window:Panel(options)
+	local win = self
+	local holder = new("Frame", { Name = options.Name, Size = Offset(options.Size, options.Size), Visible = false, ZIndex = 0 }, self.Screen)
+
+	self.Squares = self.Squares or {}
+	table.insert(self.Squares, { Holder = holder, X = options.X, Y = options.Y })
+	self.PlaceNames[holder] = "Panel " .. options.Name
+	self:_makeDraggable(holder, holder, function() return win.Visible end)
+	self:_placeOverlays()
+	return holder
+end
+
+-- A frame over the whole screen and under everything of the menu's, for the caller to draw marks in. It takes no input.
+function Window:Layer(name)
+	return new("Frame", { Name = name, Size = Dim2(1, 0, 1, 0), ZIndex = 0, Visible = false }, self.Screen)
+end
+
 -- A small panel on the screen, outside the menu, showing how one thing stands right now: a heading, who it is about
 -- (picture, name, the line under it and a tag) if anyone, and rows of label and value. It is up while it has something
 -- to say, or while the menu is open so it can be dragged into place, and its place is kept like the window's.
@@ -8343,6 +8362,9 @@ function Window:_placeOverlays()
 	end
 	for _, card in self.Cards or {} do
 		if not self.Moved[card.Holder] then card.Holder.Position = Offset(size.X - card.Width - 14, math.max(70, floor(size.Y * card.Top))) end
+	end
+	for _, square in self.Squares or {} do
+		if not self.Moved[square.Holder] then square.Holder.Position = Offset(square.X, square.Y) end
 	end
 	if self.NotifyStack and #self.NotifyStack > 0 then self:_stackNotifications() end
 end

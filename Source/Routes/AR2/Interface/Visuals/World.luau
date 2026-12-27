@@ -62,6 +62,13 @@ return function(self)
 			Tooltip = "Colors the vehicle through walls. Only the nearest 25 are highlighted: the game draws no more at once.",
 			Flag = "Visuals/Vehicles/Highlight",
 		})
+		Section:Toggle({
+			Name = "On Map",
+			Default = false,
+			Color = Color3.fromRGB(180, 140, 255),
+			Tooltip = "A square on the game's map for every vehicle. Rest the pointer on one for its name.",
+			Flag = "Visuals/Vehicles/Map",
+		})
 		Section:Slider({
 			Name = "Max Distance",
 			Min = 100,
@@ -71,6 +78,22 @@ return function(self)
 			Tooltip = "Vehicles farther than this are not drawn.",
 			Flag = "Visuals/Vehicles/MaxDistance",
 		})
+	end
+
+	--@ radar, filled in by Features/Visuals/Radar.luau
+	do
+		local Section = Tab:Section({ Name = "Radar", Icon = "target", Side = 1 })
+
+		Section:Toggle({ Name = "Enabled", Default = false, KeybindName = "Radar", Tooltip = "A small radar of what is around you, turning with your view. Drag it while the menu is open.", Flag = "Visuals/Radar/Enabled" })
+		Section:Toggle({ Name = "Players", Default = true, Color = Color3.fromRGB(255, 70, 70), Tooltip = "Players your game has loaded. Your squad is green.", Flag = "Visuals/Radar/Players" })
+		Section:Toggle({ Name = "Zombies", Default = true, Color = Color3.fromRGB(255, 170, 60), Tooltip = "Zombies your game has loaded. Show Only on the Zombies tab applies.", Flag = "Visuals/Radar/Zombies" })
+		Section:Toggle({ Name = "Vehicles", Default = true, Color = Color3.fromRGB(180, 140, 255), Tooltip = "Cars and boats.", Flag = "Visuals/Radar/Vehicles" })
+		Section:Slider({ Name = "Range", Min = 50, Max = 1500, Default = 300, Suffix = " st", Tooltip = "How far the edge of the radar is from you.", Flag = "Visuals/Radar/Range" })
+		Section:Slider({ Name = "Size", Min = 120, Max = 320, Default = 180, Suffix = " px", Flag = "Visuals/Radar/Size" })
+
+		-- made here, on the menu's own thread, like the event card below
+		Base.RadarPanel = Base.Window:Panel({ Name = "Radar", Size = 180, X = 14, Y = 60 })
+		Base.MapLayer = Base.Window:Layer("Map Markers")
 	end
 
 	--@ world objects

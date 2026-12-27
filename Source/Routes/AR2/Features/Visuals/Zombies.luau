@@ -5,6 +5,7 @@ local Base = require("@core/Base")
 local Tracker = require("@core/Tracker")
 local Esp = require("@core/Esp")
 local Game = require("@routes/AR2/Game")
+local ZombieKinds = require("@routes/AR2/ZombieKinds")
 local States = Base.Flags
 
 local LocalPlayer = Players.LocalPlayer
@@ -77,15 +78,8 @@ local Bones = {
 
 local Ends = { Head = "Head", LeftHand = "LeftHand", RightHand = "RightHand", LeftFoot = "LeftFoot", RightFoot = "RightFoot" }
 
--- The game's zombie configs mark unusual zombies with these flags (the pointer label reads them the same way,
--- config[Tag .. "Tag"]). The config is picked by the zombie model's name.
-local TagNames = { "Rare", "Special", "Legacy", "Event" }
-
 return function(self)
-	local ZombieConfigs, Inspect
-	pcall(function()
-		ZombieConfigs = Game.Configs.Zombies
-	end)
+	local Inspect
 	pcall(function()
 		Inspect = Game.Interface.Inspect
 	end)
@@ -105,35 +99,6 @@ return function(self)
 
 	if not Kit.Ready then
 		warn("[Citadelle] zombie ESP: this executor cannot draw, only the highlight and alerts will work")
-	end
-
-	--// Config lookups, cached per zombie name
-	local TypeCache = {}
-
-	local function TypeInfo(Name)
-		local Info = TypeCache[Name]
-		if Info then
-			return Info
-		end
-
-		local Tags = {}
-		if ZombieConfigs then
-			local Ok, Config = pcall(ZombieConfigs.Get, ZombieConfigs, Name)
-			if Ok and type(Config) == "table" then
-				for _, Tag in TagNames do
-					local Ok2, Value = pcall(function()
-						return Config[Tag .. "Tag"]
-					end)
-					if Ok2 and Value then
-						table.insert(Tags, Tag)
-					end
-				end
-			end
-		end
-
-		Info = { Tags = Tags, Label = if #Tags > 0 then string.format("%s [%s]", Name, table.concat(Tags, ", ")) else Name }
-		TypeCache[Name] = Info
-		return Info
 	end
 
 	-- the name the game shows after you inspected this zombie, "Infected" (the game's own word) until then
@@ -333,7 +298,7 @@ return function(self)
 
 		Entry = {
 			Model = Model,
-			Type = TypeInfo(Model.Name),
+			Type = ZombieKinds.Of(Model.Name),
 			Parts = {},
 			Named = {},
 			Motors = {},
@@ -931,11 +896,20 @@ return function(self)
 			table.clear(Hordes)
 		end
 
-		-- only the nearest MaxCount are drawn and highlighted, farthest first, so that nearer ones are drawn over them
+		-- the nearest MaxCount of the kinds Show Only asks for
+		local Picked = 0
+		for _, Entry in Candidates do
+			Entry.Picked = Picked < Settings.MaxCount and ZombieKinds.Passes(Entry.Type)
+			if Entry.Picked then
+				Picked += 1
+			end
+		end
+
+		-- only those are drawn and highlighted, farthest first, so that nearer ones are drawn over them
 		for Index = #Candidates, 1, -1 do
 			local Entry = Candidates[Index]
 
-			if Index > Settings.MaxCount then
+			if not Entry.Picked then
 				HideChams(Entry)
 				continue
 			end
