@@ -32,8 +32,6 @@ jobs:
               Event = json.load(File)
 
           Repo = Event["repository"]["full_name"]
-          Branch = Event["ref"].removeprefix("refs/heads/")
-          Logo = f"https://raw.githubusercontent.com/{Repo}/{Branch}/.github/discord.png"
 
           def Plain(Text):
               """A commit title shown as written: no formatting and no hidden links."""
@@ -42,7 +40,6 @@ jobs:
           def Send(Embed):
               Body = json.dumps({
                   "username": "citadelle",
-                  "avatar_url": Logo,
                   "embeds": [Embed],
                   "allowed_mentions": {"parse": []},
               }).encode()
@@ -67,14 +64,15 @@ jobs:
               User = Author.get("username")
               Title = Commit["message"].split("\n", 1)[0][:250]
 
+              Heading = {"name": f"{'@' + User if User else Author['name']} - Commit"}
+              if User:
+                  Heading["icon_url"] = f"https://github.com/{User}.png?size=64"
+
               Send({
                   "color": Color,
-                  "author": {
-                      "name": f"{'@' + User if User else Author['name']} - Commit",
-                      "icon_url": f"https://github.com/{User}.png?size=64" if User else Logo,
-                  },
-                  "description": f"[#{Commit['id'][:8]}]({Commit['url']})\n**{Plain(Title)}**",
-                  "footer": {"text": Repo, "icon_url": Logo},
+                  "author": Heading,
+                  "description": f"[`{Commit['id'][:7]}`]({Commit['url']}) {Plain(Title)} - {Plain(User or Author['name'])}",
+                  "footer": {"text": Repo},
                   "timestamp": Commit["timestamp"],
               })
               time.sleep(1)
@@ -83,7 +81,7 @@ jobs:
               Send({
                   "color": Color,
                   "description": f"[and {len(Commits) - Most} more commits]({Event['compare']})",
-                  "footer": {"text": Repo, "icon_url": Logo},
+                  "footer": {"text": Repo},
               })
 
           print(f"Posted {min(len(Commits), Most)} of {len(Commits)} new commits")
