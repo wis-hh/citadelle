@@ -158,7 +158,7 @@ return function(self)
 		Wallbang:Settings():Slider({
 			Name = "Max Walls",
 			Min = 1,
-			Max = 20,
+			Max = 8,
 			Default = 8,
 			Tooltip = "The most walls one shot goes through. A path with more is left as a normal shot.",
 			Needs = "Hooks", Flag = "Combat/Guns/Wallbang/Max",
